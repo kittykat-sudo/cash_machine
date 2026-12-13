@@ -1,9 +1,12 @@
 import { Sale, OrderStatus } from '../types';
 
 export const DEFAULT_SHOP_NAME = 'Chathura Printers';
-export const DEFAULT_SHOP_ADDRESS = 'No. 6A, Sri Hemananda Mw, Joolgaha, Galle';
-export const DEFAULT_SHOP_PHONE = '072 0129297 / 077 8683088';
-export const DEFAULT_SHOP_WHATSAPP = '072 0129297';
+export const DEFAULT_SHOP_ADDRESS = 'No.6A, Sri Hemananda Mw, Joolgaha, Galle.';
+export const DEFAULT_SHOP_WHATSAPP = '0718865022';
+export const DEFAULT_SHOP_TEL = '0778683088';
+export const DEFAULT_SHOP_PHONE = '0718865022 / 0778683088';
+export const GOOGLE_REVIEW_URL = 'https://share.google/ZArIhhfwWM4NLIZCy';
+export const GOOGLE_REVIEW_SHORT_URL = 'share.google/ZArIhhfwWM4NLIZCy';
 
 /**
  * Sanitizes phone number to international format without plus or symbols.
@@ -87,15 +90,51 @@ export function generateWhatsAppBillText(
     lines.push(`Tax: Rs. ${Number(sale.tax_amount).toFixed(2)}`);
   }
   lines.push(`*TOTAL AMOUNT: Rs. ${Number(sale.total).toFixed(2)}*`);
+  const advAmt = Number(sale.advance_paid || 0);
+  const paidAmt = sale.paid_amount !== undefined && sale.paid_amount !== null ? Number(sale.paid_amount) : Number(sale.total);
+  const balAmt = Number(sale.balance_due || 0);
+  const tenderedAmt =
+    sale.tendered_amount !== undefined && sale.tendered_amount !== null
+      ? Number(sale.tendered_amount)
+      : null;
+  const changeAmt = Number(sale.change_amount || 0);
+  if (balAmt > 0) {
+    lines.push(`Advance / Paid: Rs. ${paidAmt.toFixed(2)}`);
+    if (tenderedAmt !== null && tenderedAmt > paidAmt && changeAmt > 0) {
+      lines.push(`Customer Paid: Rs. ${tenderedAmt.toFixed(2)}`);
+      lines.push(`Balance Returned: Rs. ${changeAmt.toFixed(2)}`);
+    }
+    lines.push(`💰 *BALANCE DUE: Rs. ${balAmt.toFixed(2)}*`);
+  } else if (advAmt > 0) {
+    lines.push(`Advance Paid: Rs. ${advAmt.toFixed(2)}`);
+    lines.push(`Total Paid: Rs. ${paidAmt.toFixed(2)} (Paid in Full ✅)`);
+    if (tenderedAmt !== null && tenderedAmt > paidAmt && changeAmt > 0) {
+      lines.push(`Customer Paid: Rs. ${tenderedAmt.toFixed(2)}`);
+      lines.push(`Balance Returned: Rs. ${changeAmt.toFixed(2)}`);
+    }
+  } else if (tenderedAmt !== null && changeAmt > 0) {
+    lines.push(`Customer Paid: Rs. ${tenderedAmt.toFixed(2)}`);
+    lines.push(`Balance Returned: Rs. ${changeAmt.toFixed(2)}`);
+  }
   lines.push('────────────────────────');
   lines.push('🙏 *Thank you for your business!*');
   lines.push(`For inquiries, please WhatsApp ${DEFAULT_SHOP_WHATSAPP} or call ${DEFAULT_SHOP_PHONE}.`);
+  lines.push('');
+  lines.push('⭐ *Enjoyed our service?* Please leave us a quick Google review:');
+  lines.push(GOOGLE_REVIEW_URL);
 
   return lines.join('\n');
 }
 
+function formatRs(amount: number): string {
+  return `Rs. ${Number(amount || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 /**
- * Builds progress status update text for WhatsApp.
+ * Builds clean, human-sounding progress status update text for WhatsApp.
  */
 export function generateWhatsAppStatusText(
   sale: Sale,
@@ -103,73 +142,80 @@ export function generateWhatsAppStatusText(
   customNote?: string,
   shopName = DEFAULT_SHOP_NAME,
   shopAddress = DEFAULT_SHOP_ADDRESS,
-  shopPhone = DEFAULT_SHOP_PHONE
+  _shopPhone = DEFAULT_SHOP_PHONE
 ): string {
-  const custName = sale.customer_name || 'Valued Customer';
+  const greetingName = sale.customer_name?.trim() || 'there';
   const billNum = sale.bill_number;
-  const totStr = `Rs. ${Number(sale.total).toFixed(2)}`;
+  const totalAmt = Number(sale.total || 0);
+  const paidAmt =
+    sale.paid_amount !== undefined && sale.paid_amount !== null
+      ? Number(sale.paid_amount)
+      : totalAmt;
+  const balAmt = Number(sale.balance_due || 0);
 
-  let header = '';
-  let body = '';
+  const paragraphs: string[] = [`Hi ${greetingName},`];
 
   switch (status) {
-    case 'pending':
-      header = '👋 *Order Received & Queued*';
-      body =
-        `Hello ${custName},\n` +
-        `Your print order *#${billNum}* has been received at *${shopName}*.\n\n` +
-        `📋 *Order Total:* ${totStr}\n` +
-        `⏳ *Current Status:* Queued / Waiting to Print\n\n` +
-        `We will notify you via WhatsApp as soon as production begins!`;
+    case 'pending': {
+      paragraphs.push(
+        `Thank you for your order with ${shopName}! We've received order *#${billNum}* (${formatRs(totalAmt)}) and added it to our printing queue.`
+      );
+      if (balAmt > 0) {
+        const payLines: string[] = [];
+        if (paidAmt > 0) payLines.push(`Advance paid: ${formatRs(paidAmt)}`);
+        payLines.push(`Balance due: ${formatRs(balAmt)}`);
+        paragraphs.push(payLines.join('\n'));
+      }
+      paragraphs.push(`We'll let you know as soon as we start working on it.`);
       break;
+    }
 
-    case 'in_progress':
-      header = '⚙️ *Order In Production*';
-      body =
-        `Hello ${custName},\n` +
-        `Your order *#${billNum}* is currently *being printed and processed* at *${shopName}*.\n\n` +
-        `We will notify you the moment your items are ready for pickup!`;
+    case 'in_progress': {
+      paragraphs.push(`Quick update — we've started printing your order *#${billNum}*.`);
+      paragraphs.push(`We'll message you as soon as it's ready for pickup!`);
       break;
+    }
 
-    case 'ready':
-      header = '🎉 *Order Ready for Pickup!*';
-      body =
-        `Hello ${custName},\n` +
-        `Great news! Your print job *#${billNum}* is *READY FOR PICKUP*!\n\n` +
-        `💰 *Balance Due:* ${totStr} (${sale.payment_method.toUpperCase()})\n` +
-        `📍 *Pickup Location:* ${shopAddress}\n` +
-        `📞 *Tel:* ${shopPhone}\n\n` +
-        `Please present bill number *#${billNum}* at our counter. See you soon!`;
+    case 'ready': {
+      paragraphs.push(
+        `Good news! Your order *#${billNum}* is ready for pickup at ${shopName}.`
+      );
+      if (balAmt > 0) {
+        paragraphs.push(`Balance due: *${formatRs(balAmt)}*`);
+      }
+      paragraphs.push(
+        `📍 ${shopAddress}\nFeel free to drop by anytime during shop hours. See you soon!`
+      );
       break;
+    }
 
-    case 'completed':
-      header = '✅ *Order Completed & Collected*';
-      body =
-        `Hello ${custName},\n` +
-        `Your order *#${billNum}* has been completed and collected.\n\n` +
-        `🙏 Thank you for choosing *${shopName}*! We look forward to serving you again.`;
+    case 'completed': {
+      paragraphs.push(
+        `Thank you for picking up order *#${billNum}*! It was a pleasure serving you.`
+      );
+      paragraphs.push(
+        `If you were happy with our work, we'd really appreciate a quick Google review:\n${GOOGLE_REVIEW_URL}`
+      );
+      paragraphs.push(`Hope to see you again soon!`);
       break;
+    }
 
-    case 'cancelled':
-      header = '❌ *Order Cancelled*';
-      body =
-        `Hello ${custName},\n` +
-        `Your order *#${billNum}* at *${shopName}* has been cancelled.\n` +
-        `If you have questions, please contact us at ${shopPhone}.`;
+    case 'cancelled': {
+      paragraphs.push(
+        `Just letting you know that your order *#${billNum}* has been cancelled.`
+      );
+      paragraphs.push(
+        `If you have any questions or would like to place a new order anytime, just reply here or call us on ${DEFAULT_SHOP_WHATSAPP}.`
+      );
       break;
+    }
   }
-
-  const lines = [header, '────────────────────────', body];
 
   if (customNote && customNote.trim()) {
-    lines.push('\n📝 *Note from Shop:*');
-    lines.push(customNote.trim());
+    paragraphs.push(`Note: ${customNote.trim()}`);
   }
 
-  lines.push('────────────────────────');
-  lines.push(`*${shopName}*`);
-
-  return lines.join('\n');
+  return `${paragraphs.join('\n\n')}\n— ${shopName}`;
 }
 
 /**

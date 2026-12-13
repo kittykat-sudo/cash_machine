@@ -1,15 +1,27 @@
 from __future__ import annotations
+import base64
+import json
+import os
 import re
+import tempfile
+import time
 import urllib.parse
+import uuid
 import logging
 import requests
-from typing import Optional, Dict, Any, TYPE_CHECKING
+from pathlib import Path
+from typing import Optional, Dict, Any, List, TYPE_CHECKING
 from app.config import settings
 
 if TYPE_CHECKING:
     from app.models import Sale
 
 logger = logging.getLogger("whatsapp_service")
+
+TEMP_MEDIA_DIR = Path(tempfile.gettempdir()) / "chathura_wa_media"
+TEMP_MEDIA_TTL_SECONDS = 2 * 60 * 60  # 2 hours
+MAX_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB per image
+ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/jpg", "image/png"}
 
 
 class WhatsAppService:
@@ -77,82 +89,114 @@ class WhatsAppService:
         if float(sale.tax_amount or 0) > 0:
             lines.append(f"Tax: Rs. {float(sale.tax_amount):.2f}")
         lines.append(f"*TOTAL AMOUNT: Rs. {float(sale.total):.2f}*")
+        adv_amt = float(getattr(sale, "advance_paid", 0) or 0)
+        paid_amt = float(
+            getattr(sale, "paid_amount", None)
+            if getattr(sale, "paid_amount", None) is not None
+            else sale.total
+        )
+        bal_amt = float(getattr(sale, "balance_due", 0) or 0)
+        tendered_amt = getattr(sale, "tendered_amount", None)
+        change_amt = float(getattr(sale, "change_amount", 0) or 0)
+        if bal_amt > 0:
+            lines.append(f"Advance / Paid: Rs. {paid_amt:.2f}")
+            if tendered_amt is not None and float(tendered_amt) > paid_amt and change_amt > 0:
+                lines.append(f"Customer Paid: Rs. {float(tendered_amt):.2f}")
+                lines.append(f"Balance Returned: Rs. {change_amt:.2f}")
+            lines.append(f"💰 *BALANCE DUE: Rs. {bal_amt:.2f}*")
+        elif adv_amt > 0:
+            lines.append(f"Advance Paid: Rs. {adv_amt:.2f}")
+            lines.append(f"Total Paid: Rs. {paid_amt:.2f} (Paid in Full ✅)")
+            if tendered_amt is not None and float(tendered_amt) > paid_amt and change_amt > 0:
+                lines.append(f"Customer Paid: Rs. {float(tendered_amt):.2f}")
+                lines.append(f"Balance Returned: Rs. {change_amt:.2f}")
+        elif tendered_amt is not None and change_amt > 0:
+            lines.append(f"Customer Paid: Rs. {float(tendered_amt):.2f}")
+            lines.append(f"Balance Returned: Rs. {change_amt:.2f}")
         lines.append("────────────────────────")
         lines.append("🙏 *Thank you for your business!*")
         lines.append(f"For inquiries, reply here or WhatsApp/call {settings.SHOP_WHATSAPP_NUMBER}.")
+        if settings.SHOP_GOOGLE_REVIEW_URL:
+            lines.append("")
+            lines.append("⭐ *Enjoyed our service?* Please leave us a quick Google review:")
+            lines.append(settings.SHOP_GOOGLE_REVIEW_URL)
 
         return "\n".join(lines)
 
     @staticmethod
+    def _format_rs(amount: float) -> str:
+        return f"Rs. {float(amount or 0):,.2f}"
+
+    @staticmethod
     def build_progress_message(sale: Sale, status: str, custom_text: Optional[str] = None) -> str:
         """
-        Generates an order progress update message for the customer.
+        Generates a clean, human-sounding order progress update message for WhatsApp.
         """
-        cust_name = sale.customer_name or "Valued Customer"
+        greeting_name = (sale.customer_name or "").strip() or "there"
         bill_num = sale.bill_number
-        tot_str = f"Rs. {float(sale.total):.2f}"
+        total_amt = float(sale.total or 0)
+        paid_amt = float(
+            getattr(sale, "paid_amount", None)
+            if getattr(sale, "paid_amount", None) is not None
+            else sale.total
+        )
+        bal_amt = float(getattr(sale, "balance_due", 0) or 0)
+        shop_name = settings.SHOP_NAME
 
-        status_lower = status.lower()
+        status_lower = (status or "").strip().lower()
+        paragraphs = [f"Hi {greeting_name},"]
 
         if status_lower in ["received", "pending"]:
-            header = "👋 *Order Received & Queued*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Your print order *#{bill_num}* has been received at *{settings.SHOP_NAME}*.\n\n"
-                f"📋 *Order Total:* {tot_str}\n"
-                f"⏳ *Current Status:* Queued / Waiting to Print\n\n"
-                f"We will notify you via WhatsApp as soon as production starts!"
+            paragraphs.append(
+                f"Thank you for your order with {shop_name}! We've received order *#{bill_num}* "
+                f"({WhatsAppService._format_rs(total_amt)}) and added it to our printing queue."
             )
+            if bal_amt > 0:
+                pay_lines = []
+                if paid_amt > 0:
+                    pay_lines.append(f"Advance paid: {WhatsAppService._format_rs(paid_amt)}")
+                pay_lines.append(f"Balance due: {WhatsAppService._format_rs(bal_amt)}")
+                paragraphs.append("\n".join(pay_lines))
+            paragraphs.append("We'll let you know as soon as we start working on it.")
         elif status_lower == "in_progress":
-            header = "⚙️ *Order In Production*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Your order *#{bill_num}* is currently being *printed and prepared* at *{settings.SHOP_NAME}*.\n\n"
-                f"We will notify you immediately once your items are ready for collection!"
-            )
+            paragraphs.append(f"Quick update — we've started printing your order *#{bill_num}*.")
+            paragraphs.append("We'll message you as soon as it's ready for pickup!")
         elif status_lower == "ready":
-            header = "🎉 *Order Ready for Pickup!*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Great news! Your print job *#{bill_num}* is *READY FOR PICKUP*!\n\n"
-                f"💰 *Balance Due:* {tot_str} ({sale.payment_method.upper()})\n"
-                f"📍 *Pickup Location:* {settings.SHOP_ADDRESS}\n"
-                f"📱 *WhatsApp:* {settings.SHOP_WHATSAPP_NUMBER}\n"
-                f"📞 *Tel:* {settings.SHOP_PHONE}\n\n"
-                f"Please present your bill number *#{bill_num}* at our counter. See you soon!"
+            paragraphs.append(
+                f"Good news! Your order *#{bill_num}* is ready for pickup at {shop_name}."
+            )
+            if bal_amt > 0:
+                paragraphs.append(f"Balance due: *{WhatsAppService._format_rs(bal_amt)}*")
+            paragraphs.append(
+                f"📍 {settings.SHOP_ADDRESS}\nFeel free to drop by anytime during shop hours. See you soon!"
             )
         elif status_lower == "completed":
-            header = "✅ *Order Completed*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Your order *#{bill_num}* has been marked as *Completed*.\n\n"
-                f"🙏 Thank you for choosing *{settings.SHOP_NAME}*! We look forward to seeing you again."
+            paragraphs.append(
+                f"Thank you for picking up order *#{bill_num}*! It was a pleasure serving you."
             )
+            if settings.SHOP_GOOGLE_REVIEW_URL:
+                paragraphs.append(
+                    f"If you were happy with our work, we'd really appreciate a quick Google review:\n"
+                    f"{settings.SHOP_GOOGLE_REVIEW_URL}"
+                )
+            paragraphs.append("Hope to see you again soon!")
         elif status_lower == "cancelled":
-            header = "❌ *Order Cancelled*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Your order *#{bill_num}* at *{settings.SHOP_NAME}* has been cancelled.\n"
-                f"If you have questions, please WhatsApp/call us at {settings.SHOP_WHATSAPP_NUMBER}."
+            paragraphs.append(
+                f"Just letting you know that your order *#{bill_num}* has been cancelled."
+            )
+            paragraphs.append(
+                f"If you have any questions or would like to place a new order anytime, "
+                f"just reply here or call us on {settings.SHOP_WHATSAPP_NUMBER}."
             )
         else:
-            header = f"ℹ️ *Order Update: {status.upper()}*"
-            body = (
-                f"Hello {cust_name},\n"
-                f"Update regarding your order *#{bill_num}* at *{settings.SHOP_NAME}*:\n"
-                f"Status: *{status.title()}*"
+            paragraphs.append(
+                f"Quick update on your order *#{bill_num}* — current status is *{status.title()}*."
             )
 
-        lines = [header, "────────────────────────", body]
-
         if custom_text and custom_text.strip():
-            lines.append("\n📝 *Note from Shop:*")
-            lines.append(custom_text.strip())
+            paragraphs.append(f"Note: {custom_text.strip()}")
 
-        lines.append("────────────────────────")
-        lines.append(f"*{settings.SHOP_NAME}*")
-
-        return "\n".join(lines)
+        return "\n\n".join(paragraphs) + f"\n— {shop_name}"
 
     @staticmethod
     def get_bridge_status() -> Dict[str, Any]:
@@ -209,7 +253,7 @@ class WhatsAppService:
     @staticmethod
     def send_via_bridge(phone: str, message: str) -> Dict[str, Any]:
         """
-        Directly sends the WhatsApp message through the linked WhatsApp account (0720129297)
+        Directly sends the WhatsApp message through the linked WhatsApp account (0718865022)
         via the WhatsApp bridge microservice.
         """
         bridge_url = settings.WHATSAPP_BRIDGE_URL.rstrip("/")
@@ -221,7 +265,7 @@ class WhatsAppService:
             resp = requests.post(
                 f"{bridge_url}/send",
                 json={"phone": cleaned_phone, "message": message},
-                timeout=15,
+                timeout=30,
             )
             data = resp.json() if resp.content else {}
             if resp.status_code == 200 and data.get("success"):
@@ -245,6 +289,147 @@ class WhatsAppService:
             return {"success": False, "provider": "bridge", "error": str(e)}
 
     @staticmethod
+    def detect_image_mime(raw_bytes: bytes, declared_mime: Optional[str] = None) -> Optional[str]:
+        """Verifies image magic bytes and returns canonical 'image/jpeg' or 'image/png'."""
+        if not raw_bytes:
+            return None
+        if raw_bytes.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        # Fallback only if declared mime is valid and header wasn't matched (reject invalid files)
+        return None
+
+    @staticmethod
+    def cleanup_expired_media() -> None:
+        try:
+            if not TEMP_MEDIA_DIR.exists():
+                return
+            cutoff = time.time() - TEMP_MEDIA_TTL_SECONDS
+            for entry in TEMP_MEDIA_DIR.iterdir():
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        entry.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug(f"Temp media cleanup skipped: {e}")
+
+    @staticmethod
+    def save_temp_media(raw_bytes: bytes, filename: str, declared_mime: Optional[str] = None) -> Dict[str, Any]:
+        """Validates JPEG/PNG bytes and persists temporarily so bulk sends reuse a single upload."""
+        if not raw_bytes:
+            raise ValueError("Uploaded image file is empty.")
+        if len(raw_bytes) > MAX_IMAGE_BYTES:
+            raise ValueError("Image exceeds 15 MB limit. Please use a smaller JPEG or PNG.")
+
+        detected_mime = WhatsAppService.detect_image_mime(raw_bytes, declared_mime)
+        if not detected_mime or detected_mime not in ALLOWED_IMAGE_MIMES:
+            raise ValueError("Only JPEG (.jpg/.jpeg) and PNG (.png) images are supported.")
+
+        WhatsAppService.cleanup_expired_media()
+        TEMP_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+        media_id = uuid.uuid4().hex
+        ext = ".png" if detected_mime == "image/png" else ".jpg"
+        safe_name = os.path.basename(filename or f"image{ext}")[:120]
+
+        bin_path = TEMP_MEDIA_DIR / f"{media_id}.bin"
+        meta_path = TEMP_MEDIA_DIR / f"{media_id}.json"
+        bin_path.write_bytes(raw_bytes)
+        meta = {
+            "media_id": media_id,
+            "filename": safe_name,
+            "mimetype": detected_mime,
+            "size": len(raw_bytes),
+            "created_at": time.time(),
+        }
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        return meta
+
+    @staticmethod
+    def load_temp_media(media_id: str) -> Optional[Dict[str, str]]:
+        if not re.fullmatch(r"[0-9a-f]{32}", media_id or ""):
+            return None
+        bin_path = TEMP_MEDIA_DIR / f"{media_id}.bin"
+        meta_path = TEMP_MEDIA_DIR / f"{media_id}.json"
+        if not bin_path.exists() or not meta_path.exists():
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            raw_bytes = bin_path.read_bytes()
+            return {
+                "data": base64.b64encode(raw_bytes).decode("ascii"),
+                "mimetype": meta.get("mimetype", "image/jpeg"),
+                "filename": meta.get("filename", "image.jpg"),
+            }
+        except Exception as e:
+            logger.warning(f"Failed loading temp media {media_id}: {e}")
+            return None
+
+    @staticmethod
+    def delete_temp_media(media_id: str) -> bool:
+        if not re.fullmatch(r"[0-9a-f]{32}", media_id or ""):
+            return False
+        removed = False
+        for suffix in (".bin", ".json"):
+            p = TEMP_MEDIA_DIR / f"{media_id}{suffix}"
+            if p.exists():
+                p.unlink(missing_ok=True)
+                removed = True
+        return removed
+
+    @staticmethod
+    def send_media_via_bridge(
+        phone: str,
+        caption: str = "",
+        images: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Sends one or more JPEG/PNG images (with optional caption below) or text-only
+        directly through the linked WhatsApp account (0718865022).
+        """
+        bridge_url = settings.WHATSAPP_BRIDGE_URL.rstrip("/")
+        cleaned_phone = WhatsAppService.sanitize_phone(phone, settings.WHATSAPP_DEFAULT_COUNTRY_CODE)
+        if not cleaned_phone:
+            return {"success": False, "error": "Invalid recipient phone number"}
+
+        payload = {
+            "phone": cleaned_phone,
+            "caption": caption or "",
+            "images": images or [],
+        }
+
+        try:
+            resp = requests.post(
+                f"{bridge_url}/send-media",
+                json=payload,
+                timeout=60,
+            )
+            data = resp.json() if resp.content else {}
+            if resp.status_code == 200 and data.get("success"):
+                return {
+                    "success": True,
+                    "provider": "bridge",
+                    "phone": cleaned_phone,
+                    "jid": data.get("jid"),
+                    "message_id": data.get("messageId"),
+                    "message_ids": data.get("messageIds", []),
+                    "count": data.get("count", 1),
+                    "response": data,
+                }
+            err_msg = data.get("error") or f"Bridge HTTP {resp.status_code}"
+            return {
+                "success": False,
+                "provider": "bridge",
+                "error": err_msg,
+                "requires_linking": data.get("requiresLinking", False),
+            }
+        except Exception as e:
+            logger.error(f"WhatsApp bridge media send error: {e}")
+            return {"success": False, "provider": "bridge", "error": str(e)}
+
+    @staticmethod
     def logout_bridge() -> Dict[str, Any]:
         """Logs out and resets WhatsApp bridge session."""
         bridge_url = settings.WHATSAPP_BRIDGE_URL.rstrip("/")
@@ -258,7 +443,7 @@ class WhatsAppService:
     def send_via_api(phone: str, message: str) -> Dict[str, Any]:
         """
         Sends the WhatsApp message directly via:
-        1. WhatsApp Multi-Device Bridge (Linked account 0720129297) - Primary!
+        1. WhatsApp Multi-Device Bridge (Linked account 0718865022) - Primary!
         2. Meta Cloud API (if configured)
         3. Twilio API (if configured)
         4. Fallback to click-to-chat
@@ -268,15 +453,17 @@ class WhatsAppService:
             return {"success": False, "error": "Invalid or missing phone number"}
 
         mode = (settings.WHATSAPP_MODE or "bridge").lower()
+        bridge_error = None
 
-        # 1. Primary: WhatsApp Bridge (Sends natively from 0720129297)
+        # 1. Primary: WhatsApp Bridge (Sends natively from 0718865022)
         if mode in ("bridge", "baileys", "multidevice", "click_to_chat"):
             bridge_status = WhatsAppService.get_bridge_status()
             if bridge_status.get("available") and bridge_status.get("connected"):
                 result = WhatsAppService.send_via_bridge(cleaned_phone, message)
                 if result.get("success"):
                     return result
-                logger.warning(f"Bridge send failed, checking other providers: {result.get('error')}")
+                bridge_error = result.get("error") or "Unknown WhatsApp delivery error"
+                logger.warning(f"Bridge send failed, checking other providers: {bridge_error}")
 
         # 2. Meta WhatsApp Cloud API
         if mode == "cloud_api" and settings.WHATSAPP_API_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID:
@@ -335,6 +522,14 @@ class WhatsAppService:
                 "provider": "bridge",
                 "requires_linking": True,
                 "error": f"WhatsApp ({settings.SHOP_WHATSAPP_NUMBER}) is not linked yet. Please scan the QR code to connect.",
+            }
+
+        # If bridge attempted to send and returned an error, surface it instead of a misleading fallback
+        if bridge_error:
+            return {
+                "success": False,
+                "provider": "bridge",
+                "error": f"WhatsApp send failed: {bridge_error}",
             }
 
         # Default fallback: Click-to-chat

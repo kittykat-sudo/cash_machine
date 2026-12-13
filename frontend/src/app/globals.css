@@ -66,7 +66,9 @@ body {
   }
 
   #printable-receipt,
-  #printable-receipt * {
+  #printable-receipt *,
+  #printable-agreement,
+  #printable-agreement * {
     color: #000000 !important;
     border-color: #000000 !important;
     text-shadow: none !important;
@@ -77,6 +79,13 @@ body {
     break-inside: avoid;
     page-break-inside: avoid;
     page-break-after: avoid;
+  }
+
+  #printable-receipt img {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   .no-print {

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.database import get_db
-from app.models import Sale, Expense, CashbookEntry, SaleItem, Item
+from app.models import Sale, SalePayment, Expense, CashbookEntry, SaleItem, Item
 from app.schemas import DailyReportResponse, MonthlyReportResponse, ReconciliationStatus
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -27,14 +27,33 @@ def get_daily_report(
     start_dt = datetime.combine(report_date, datetime.min.time())
     end_dt = datetime.combine(report_date, datetime.max.time())
 
-    # 1. Sales metrics
-    sales_today = db.query(Sale).filter(Sale.created_at >= start_dt, Sale.created_at <= end_dt).all()
+    # 1. Sales metrics (exclude cancelled bills from revenue)
+    sales_today = (
+        db.query(Sale)
+        .filter(Sale.created_at >= start_dt, Sale.created_at <= end_dt, Sale.order_status != "cancelled")
+        .all()
+    )
     total_sales = sum(s.total for s in sales_today) if sales_today else Decimal("0.00")
     sales_count = len(sales_today)
+    total_balance_due = sum(Decimal(str(s.balance_due or 0)) for s in sales_today) if sales_today else Decimal("0.00")
 
-    cash_sales = sum(s.total for s in sales_today if s.payment_method == "cash") or Decimal("0.00")
-    card_sales = sum(s.total for s in sales_today if s.payment_method == "card") or Decimal("0.00")
-    bank_sales = sum(s.total for s in sales_today if s.payment_method == "bank") or Decimal("0.00")
+    # Actual payments received today (initial full, advance, balance collections, edit adjustments)
+    payments_today = (
+        db.query(SalePayment)
+        .filter(SalePayment.created_at >= start_dt, SalePayment.created_at <= end_dt)
+        .all()
+    )
+    cash_sales = sum((p.amount for p in payments_today if p.payment_method == "cash"), Decimal("0.00"))
+    card_sales = sum((p.amount for p in payments_today if p.payment_method == "card"), Decimal("0.00"))
+    bank_sales = sum((p.amount for p in payments_today if p.payment_method == "bank"), Decimal("0.00"))
+    total_collected = cash_sales + card_sales + bank_sales
+
+    pending_receivables_val = (
+        db.query(func.coalesce(func.sum(Sale.balance_due), 0))
+        .filter(Sale.balance_due > 0, Sale.order_status != "cancelled")
+        .scalar()
+    )
+    pending_receivables = Decimal(str(pending_receivables_val or 0))
 
     # 2. Expenses metrics
     expenses_today = db.query(Expense).filter(Expense.expense_date == report_date).all()
@@ -70,6 +89,9 @@ def get_daily_report(
         cash_sales=cash_sales,
         card_sales=card_sales,
         bank_sales=bank_sales,
+        total_collected=total_collected,
+        total_balance_due=total_balance_due,
+        pending_receivables=pending_receivables,
         total_expenses=total_expenses,
         expenses_count=expenses_count,
         net_profit=net_profit,
@@ -105,8 +127,12 @@ def get_monthly_report(
     start_dt = datetime.combine(start_date, datetime.min.time())
     end_dt = datetime.combine(end_date, datetime.min.time())
 
-    # Sales in month
-    sales = db.query(Sale).filter(Sale.created_at >= start_dt, Sale.created_at < end_dt).all()
+    # Sales in month (exclude cancelled)
+    sales = (
+        db.query(Sale)
+        .filter(Sale.created_at >= start_dt, Sale.created_at < end_dt, Sale.order_status != "cancelled")
+        .all()
+    )
     total_sales = sum(s.total for s in sales) if sales else Decimal("0.00")
     sales_count = len(sales)
 
@@ -123,12 +149,12 @@ def get_monthly_report(
         cat = exp.category
         expense_breakdown[cat] = float(expense_breakdown.get(cat, 0.0) + float(exp.amount))
 
-    # Category breakdown for items sold
+    # Category breakdown for items sold (exclude cancelled)
     sale_items = (
         db.query(SaleItem, Item.category)
         .join(Sale, Sale.id == SaleItem.sale_id)
         .outerjoin(Item, Item.id == SaleItem.item_id)
-        .filter(Sale.created_at >= start_dt, Sale.created_at < end_dt)
+        .filter(Sale.created_at >= start_dt, Sale.created_at < end_dt, Sale.order_status != "cancelled")
         .all()
     )
     category_breakdown: Dict[str, float] = {}

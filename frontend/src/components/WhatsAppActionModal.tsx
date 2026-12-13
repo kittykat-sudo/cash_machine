@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Sale, OrderStatus } from '../types';
 import {
   sanitizeWhatsAppNumber,
@@ -14,6 +14,9 @@ import {
   updateSale,
   updateSaleStatus,
   fetchWhatsAppStatus,
+  uploadWhatsAppMedia,
+  deleteWhatsAppMedia,
+  sendDirectWhatsAppMedia,
 } from '../services/api';
 import { WhatsAppConnectModal } from './WhatsAppConnectModal';
 import {
@@ -32,6 +35,8 @@ import {
   QrCode,
   RefreshCw,
   Zap,
+  ImagePlus,
+  Trash2,
 } from 'lucide-react';
 
 interface WhatsAppActionModalProps {
@@ -60,6 +65,12 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
   const [sendingDirect, setSendingDirect] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ success: boolean; msg: string } | null>(null);
 
+  // Proof / Image attachments for the 'custom' tab
+  const [proofImages, setProofImages] = useState<
+    { id: string; file: File; previewUrl: string; mediaId?: string; uploading: boolean }[]
+  >([]);
+  const proofFileInputRef = useRef<HTMLInputElement>(null);
+
   // WhatsApp Bridge connection state
   const [bridgeStatus, setBridgeStatus] = useState<any>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState<boolean>(false);
@@ -73,6 +84,80 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
     }
   };
 
+  const attachProofFiles = async (files: File[], fromClipboard = false) => {
+    for (const raw of files) {
+      const mime = (raw.type || '').toLowerCase();
+      const lowerName = (raw.name || '').toLowerCase();
+      const isJpeg =
+        mime === 'image/jpeg' ||
+        mime === 'image/jpg' ||
+        lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg');
+      const isPng = mime === 'image/png' || lowerName.endsWith('.png');
+
+      let normalized: File;
+      if (isJpeg || isPng) {
+        normalized = new File(
+          [raw],
+          raw.name && raw.name.trim() ? raw.name : `proof-${Date.now()}.${isJpeg ? 'jpg' : 'png'}`,
+          { type: isJpeg ? 'image/jpeg' : 'image/png' }
+        );
+      } else if (fromClipboard && mime.startsWith('image/')) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result));
+            r.onerror = () => reject(new Error('Failed reading clipboard image'));
+            r.readAsDataURL(raw);
+          });
+          const el = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error('Failed decoding clipboard image'));
+            img.src = dataUrl;
+          });
+          const canvas = document.createElement('canvas');
+          canvas.width = el.naturalWidth || el.width;
+          canvas.height = el.naturalHeight || el.height;
+          canvas.getContext('2d')?.drawImage(el, 0, 0);
+          const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+          if (!blob) throw new Error('Could not convert clipboard image');
+          normalized = new File([blob], `pasted-proof-${Date.now()}.png`, { type: 'image/png' });
+        } catch (convErr: any) {
+          setFeedback({ success: false, msg: convErr?.message || 'Could not process pasted image.' });
+          continue;
+        }
+      } else {
+        setFeedback({ success: false, msg: 'Please attach JPEG or PNG images only.' });
+        continue;
+      }
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl = URL.createObjectURL(normalized);
+      setProofImages((prev) => [...prev, { id, file: normalized, previewUrl, uploading: true }]);
+      try {
+        const uploaded = await uploadWhatsAppMedia(normalized);
+        setProofImages((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, mediaId: uploaded.media_id, uploading: false } : p))
+        );
+      } catch (err: any) {
+        setFeedback({ success: false, msg: err?.message || 'Failed to upload attached image.' });
+        setProofImages((prev) => prev.filter((p) => p.id !== id));
+        URL.revokeObjectURL(previewUrl);
+      }
+    }
+  };
+
+  const removeProofImage = (id: string) => {
+    setProofImages((prev) => {
+      const found = prev.find((p) => p.id === id);
+      if (found) {
+        URL.revokeObjectURL(found.previewUrl);
+        if (found.mediaId) deleteWhatsAppMedia(found.mediaId);
+      }
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
   useEffect(() => {
     if (isOpen) {
       setPhone(sale.customer_phone || '');
@@ -80,14 +165,41 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
       if (initialStatus) setStatus(initialStatus);
       setCopied(false);
       setFeedback(null);
+      setProofImages((prev) => {
+        prev.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+        return [];
+      });
       checkConnection();
     }
   }, [isOpen, sale, initialMode, initialStatus]);
 
+  // Allow Ctrl+V image paste directly into the modal (auto-switches to Proof/Custom tab)
+  useEffect(() => {
+    if (!isOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imgs: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file' && items[i].type.startsWith('image/')) {
+          const f = items[i].getAsFile();
+          if (f) imgs.push(f);
+        }
+      }
+      if (imgs.length > 0) {
+        e.preventDefault();
+        setActiveTab('custom');
+        attachProofFiles(imgs, true);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const isConnected = !!bridgeStatus?.connected;
-  const connectedNumber = bridgeStatus?.phone || '0720129297';
+  const connectedNumber = bridgeStatus?.phone || '0718865022';
 
   // Compute message text based on active tab
   let messageText = '';
@@ -98,7 +210,9 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
   } else {
     messageText =
       customBody.trim() ||
-      `Hello ${sale.customer_name || 'Customer'},\nRegarding your order #${sale.bill_number} at Chathura Printers: `;
+      (proofImages.length > 0
+        ? `Hi ${sale.customer_name?.trim() || 'there'},\n\nHere is the design proof for your order *#${sale.bill_number}*. Please check all details and let us know if it's ready to print!\n— Chathura Printers`
+        : `Hi ${sale.customer_name?.trim() || 'there'},\nRegarding your order *#${sale.bill_number}* at Chathura Printers: `);
   }
 
   const cleanPhone = sanitizeWhatsAppNumber(phone);
@@ -144,6 +258,32 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
         }
       }
 
+      // If sending proof image(s) on the custom tab, use the media endpoint directly
+      if (activeTab === 'custom' && proofImages.length > 0) {
+        const mediaIds: string[] = [];
+        for (const p of proofImages) {
+          if (p.mediaId) {
+            mediaIds.push(p.mediaId);
+          } else {
+            const up = await uploadWhatsAppMedia(p.file);
+            mediaIds.push(up.media_id);
+          }
+        }
+        await sendDirectWhatsAppMedia({
+          phone: cleanPhone,
+          caption: messageText,
+          media_ids: mediaIds,
+        });
+        setFeedback({
+          success: true,
+          msg: `✓ Sent ${proofImages.length} proof image${proofImages.length > 1 ? 's' : ''} + message via WhatsApp (${connectedNumber})!`,
+        });
+        setTimeout(() => {
+          onClose();
+        }, 2200);
+        return;
+      }
+
       const res = await sendSaleWhatsApp(sale.id, {
         message_type: activeTab,
         status: activeTab === 'status' ? status : undefined,
@@ -164,7 +304,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
         // If not sent via bridge, tell user to link device
         setFeedback({
           success: false,
-          msg: res.details || 'WhatsApp account 0720129297 is not linked. Please click "Link WhatsApp" below.',
+          msg: res.details || 'WhatsApp account 0718865022 is not linked. Please click "Link WhatsApp" below.',
         });
       }
     } catch (err: any) {
@@ -215,7 +355,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
                   {isConnected ? (
                     <span className="flex items-center gap-1 bg-emerald-500/40 text-emerald-100 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-300/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
-                      0720129297 Connected
+                      0718865022 Connected
                     </span>
                   ) : (
                     <button
@@ -223,7 +363,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
                       className="flex items-center gap-1 bg-amber-400 text-amber-950 text-[10px] font-bold px-2 py-0.5 rounded-full hover:bg-amber-300 transition"
                     >
                       <QrCode className="w-2.5 h-2.5" />
-                      Link 0720129297
+                      Link 0718865022
                     </button>
                   )}
                 </div>
@@ -275,7 +415,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>Custom Message</span>
+              <span>Proof / Custom</span>
             </button>
           </div>
 
@@ -287,7 +427,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
                 <div className="flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>
-                    To send automatically without popups, link <strong>0720129297</strong> once.
+                    To send automatically without popups, link <strong>0718865022</strong> once.
                   </span>
                 </div>
                 <button
@@ -336,17 +476,22 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
 
                 <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
                   {[
-                    { id: 'pending', label: 'Queued / Received', icon: '⏳', desc: 'Order received' },
-                    { id: 'in_progress', label: 'Printing / In Progress', icon: '⚙️', desc: 'Job started' },
-                    { id: 'ready', label: 'Ready for Pickup', icon: '🎉', desc: 'Ready at counter' },
-                    { id: 'completed', label: 'Completed', icon: '✅', desc: 'Order collected' },
+                    { id: 'pending', label: 'Queued / Pending', icon: '⏳', desc: 'Order in queue' },
+                    { id: 'in_progress', label: 'In Progress', icon: '⚙️', desc: 'Printing started' },
+                    { id: 'ready', label: 'Ready for Pickup', icon: '🎉', desc: 'Ready at shop' },
+                    { id: 'completed', label: 'Completed', icon: '✅', desc: 'Collected + review' },
+                    { id: 'cancelled', label: 'Cancelled', icon: '❌', desc: 'Order cancelled' },
                   ].map((s) => (
                     <button
                       key={s.id}
                       onClick={() => setStatus(s.id as OrderStatus)}
                       className={`flex items-start gap-2 p-2.5 rounded-xl border text-left transition ${
+                        s.id === 'cancelled' ? 'col-span-2' : ''
+                      } ${
                         status === s.id
-                          ? 'border-emerald-600 bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/20'
+                          ? s.id === 'cancelled'
+                            ? 'border-rose-500 bg-rose-50/70 text-rose-950 ring-2 ring-rose-500/20'
+                            : 'border-emerald-600 bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/20'
                           : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                       }`}
                     >
@@ -374,19 +519,76 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
               </div>
             )}
 
-            {/* Custom Message Field if on 'custom' tab */}
+            {/* Proof / Custom Message Field if on 'custom' tab */}
             {activeTab === 'custom' && (
-              <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-                <label className="text-xs font-bold text-slate-700 block">
-                  Type Custom WhatsApp Message:
-                </label>
-                <textarea
-                  rows={3}
-                  value={customBody}
-                  onChange={(e) => setCustomBody(e.target.value)}
-                  placeholder="Type any inquiry or notification for this customer..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
+              <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                    <ImagePlus className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Attach Proof Image (JPEG / PNG or Ctrl+V)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => proofFileInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"
+                  >
+                    + Upload Image
+                  </button>
+                  <input
+                    ref={proofFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                    multiple
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      attachProofFiles(files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </div>
+
+                {proofImages.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {proofImages.map((img) => (
+                      <div
+                        key={img.id}
+                        className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-slate-100"
+                      >
+                        <img
+                          src={img.previewUrl}
+                          alt="Proof attachment"
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeProofImage(img.id)}
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 transition"
+                          title="Remove image"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Press <kbd className="px-1 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono text-[10px]">Ctrl+V</kbd> to paste a screenshot/proof directly, or click Upload Image.
+                  </p>
+                )}
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    Message / Caption (typed below image):
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={customBody}
+                    onChange={(e) => setCustomBody(e.target.value)}
+                    placeholder="Type a custom message or proof approval note..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 select-text"
+                  />
+                </div>
               </div>
             )}
 
@@ -403,8 +605,20 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
               </div>
 
               <div className="relative bg-[#EFEAE2] p-4 rounded-2xl border border-slate-300/80 shadow-inner">
-                <div className="bg-white p-3 rounded-2xl shadow-sm text-xs font-sans text-slate-800 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto border border-slate-200">
-                  {messageText}
+                <div className="bg-white p-3 rounded-2xl shadow-sm text-xs font-sans text-slate-800 whitespace-pre-line leading-relaxed max-h-56 overflow-y-auto border border-slate-200 space-y-2">
+                  {activeTab === 'custom' && proofImages.length > 0 && (
+                    <div className="space-y-1.5">
+                      {proofImages.map((img) => (
+                        <img
+                          key={img.id}
+                          src={img.previewUrl}
+                          alt="Proof preview"
+                          className="w-full max-h-36 object-contain rounded-xl bg-slate-50 border border-slate-200"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div>{messageText}</div>
                 </div>
               </div>
             </div>
@@ -452,9 +666,9 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
               {isConnected ? (
                 <button
                   onClick={handleSendAutomatic}
-                  disabled={!isValidPhone || sendingDirect}
+                  disabled={!isValidPhone || sendingDirect || proofImages.some((p) => p.uploading)}
                   className={`flex-1 flex items-center justify-center gap-2 py-3 px-5 rounded-xl font-bold text-sm shadow-md transition ${
-                    !isValidPhone || sendingDirect
+                    !isValidPhone || sendingDirect || proofImages.some((p) => p.uploading)
                       ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                       : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/30 active:scale-98'
                   }`}
@@ -462,12 +676,16 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
                   {sendingDirect ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Sending from 0720129297...</span>
+                      <span>Sending from 0718865022...</span>
                     </>
                   ) : (
                     <>
                       <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />
-                      <span>Send Automatically (0720129297)</span>
+                      <span>
+                        {activeTab === 'custom' && proofImages.length > 0
+                          ? `Send Proof (${proofImages.length}) via 0718865022`
+                          : 'Send Automatically (0718865022)'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -477,7 +695,7 @@ export const WhatsAppActionModal: React.FC<WhatsAppActionModalProps> = ({
                   className="flex-1 flex items-center justify-center gap-2 py-3 px-5 rounded-xl font-bold text-sm bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white shadow-md active:scale-98 transition"
                 >
                   <QrCode className="w-4 h-4" />
-                  <span>Link 0720129297 to Send Automatically</span>
+                  <span>Link 0718865022 to Send Automatically</span>
                 </button>
               )}
             </div>

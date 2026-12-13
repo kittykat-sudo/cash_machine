@@ -1,0 +1,9 @@
+.env
+node_modules/
+.next/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+.DS_Store
+.vercel
+whatsapp-bridge/auth_info_baileys/

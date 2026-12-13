@@ -16,6 +16,27 @@ export interface Item {
   is_active: boolean;
 }
 
+export interface Customer {
+  id: number;
+  name?: string | null;
+  phone?: string | null;
+  notes?: string | null;
+  visit_count: number;
+  last_visit_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface PaginatedCustomersResponse {
+  items: Customer[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+
 export interface CartItem {
   item_id?: number | null;
   description: string;
@@ -28,9 +49,20 @@ export type PaymentMethod = 'cash' | 'card' | 'bank';
 
 export type OrderStatus = 'pending' | 'in_progress' | 'ready' | 'completed' | 'cancelled';
 
+export interface SalePayment {
+  id: number;
+  sale_id: number;
+  amount: number | string;
+  payment_method: PaymentMethod;
+  payment_type: 'full' | 'advance' | 'balance' | 'adjustment' | string;
+  note?: string | null;
+  created_at: string;
+}
+
 export interface Sale {
   id: number;
   bill_number: string;
+  customer_id?: number | null;
   customer_name?: string | null;
   customer_phone?: string | null;
   order_status: OrderStatus;
@@ -40,8 +72,14 @@ export interface Sale {
   discount: number | string;
   tax_amount: number | string;
   total: number | string;
+  advance_paid?: number | string;
+  paid_amount?: number | string;
+  balance_due?: number | string;
+  tendered_amount?: number | string | null;
+  change_amount?: number | string;
   payment_method: PaymentMethod;
   created_at: string;
+  updated_at?: string | null;
   items: {
     id: number;
     item_id?: number | null;
@@ -51,6 +89,7 @@ export interface Sale {
     line_total: number | string;
     category?: string | null;
   }[];
+  payments?: SalePayment[];
 }
 
 export interface WhatsAppSendPayload {
@@ -139,6 +178,9 @@ export interface DailyReport {
   cash_sales: number | string;
   card_sales: number | string;
   bank_sales: number | string;
+  total_collected?: number | string;
+  total_balance_due?: number | string;
+  pending_receivables?: number | string;
   total_expenses: number | string;
   expenses_count: number;
   net_profit: number | string;

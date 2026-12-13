@@ -7,30 +7,25 @@ import { formatDisplayPhone, sanitizeWhatsAppNumber, openWhatsAppChat, generateW
 import { WhatsAppActionModal } from './WhatsAppActionModal';
 import { WhatsAppConnectModal } from './WhatsAppConnectModal';
 import { ReceiptModal } from './ReceiptModal';
+import { EditBillModal } from './EditBillModal';
+import { CollectPaymentModal } from './CollectPaymentModal';
 import {
   Search,
-  Filter,
   RefreshCw,
-  Clock,
   Printer,
-  CheckCircle2,
   AlertCircle,
   ExternalLink,
-  Phone,
-  MessageSquare,
-  Receipt,
-  Sparkles,
-  ChevronRight,
   User,
-  Calendar,
-  Layers,
+  Edit3,
+  Wallet,
 } from 'lucide-react';
 
 interface OrdersViewProps {
   onNavigate?: (tab: any) => void;
+  onBalanceUpdated?: () => void;
 }
 
-export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
+export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate, onBalanceUpdated }) => {
   const [sales, setSales] = useState<Sale[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -41,6 +36,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
   const [whatsappMode, setWhatsappMode] = useState<'bill' | 'status' | 'custom'>('status');
   const [whatsappInitialStatus, setWhatsappInitialStatus] = useState<OrderStatus | undefined>(undefined);
   const [selectedSaleForReceipt, setSelectedSaleForReceipt] = useState<Sale | null>(null);
+  const [selectedSaleForEdit, setSelectedSaleForEdit] = useState<Sale | null>(null);
+  const [selectedSaleForCollect, setSelectedSaleForCollect] = useState<Sale | null>(null);
   const [isWhatsAppConnected, setIsWhatsAppConnected] = useState<boolean>(false);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState<boolean>(false);
 
@@ -62,7 +59,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
     try {
       setLoading(true);
       const params: any = { limit: 200 };
-      if (statusFilter !== 'all') {
+      if (statusFilter === 'balance_due') {
+        params.has_balance = true;
+      } else if (statusFilter !== 'all') {
         params.status = statusFilter;
       }
       const data = await fetchSales(params);
@@ -72,6 +71,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const syncUpdatedSale = (updated: Sale) => {
+    setSales((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    onBalanceUpdated?.();
   };
 
   const handleStatusChange = async (sale: Sale, newStatus: OrderStatus, promptWhatsApp = true) => {
@@ -105,10 +109,21 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
 
   // Counts by status
   const counts = useMemo(() => {
-    const res = { all: sales.length, pending: 0, in_progress: 0, ready: 0, completed: 0 };
+    const res = {
+      all: sales.length,
+      pending: 0,
+      in_progress: 0,
+      ready: 0,
+      completed: 0,
+      cancelled: 0,
+      balance_due: 0,
+    };
     sales.forEach((s) => {
       const st = (s.order_status || 'completed') as keyof typeof res;
       if (res[st] !== undefined) res[st]++;
+      if (Number(s.balance_due || 0) > 0 && s.order_status !== 'cancelled') {
+        res.balance_due++;
+      }
     });
     return res;
   }, [sales]);
@@ -182,7 +197,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+          {onNavigate && (
+            <button
+              onClick={() => onNavigate('whatsappStudio')}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition"
+            >
+              <span>Proofs & Bulk Ads</span>
+            </button>
+          )}
           <button
             onClick={() => setIsConnectModalOpen(true)}
             className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition shadow-sm border ${
@@ -192,7 +215,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${isWhatsAppConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-            <span>{isWhatsAppConnected ? 'WhatsApp: 0720129297' : 'Link WhatsApp (0720129297)'}</span>
+            <span>{isWhatsAppConnected ? 'WhatsApp: 0718865022' : 'Link WhatsApp (0718865022)'}</span>
           </button>
 
           <button
@@ -211,10 +234,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
         <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           {[
             { id: 'all', label: 'All Orders', count: counts.all },
+            { id: 'balance_due', label: '💰 Balance Due', count: counts.balance_due },
             { id: 'pending', label: '⏳ Queued', count: counts.pending },
             { id: 'in_progress', label: '⚙️ In Progress', count: counts.in_progress },
             { id: 'ready', label: '🎉 Ready for Pickup', count: counts.ready },
             { id: 'completed', label: '✅ Completed', count: counts.completed },
+            { id: 'cancelled', label: '❌ Cancelled', count: counts.cancelled },
           ].map((tab) => {
             const isSelected = statusFilter === tab.id;
             return (
@@ -317,6 +342,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
                           onClick={() => {
                             setSelectedSaleForWhatsApp(sale);
                             setWhatsappMode('status');
+                            setWhatsappInitialStatus(currentStatus);
                           }}
                           className="text-[10px] text-emerald-700 hover:text-emerald-950 font-bold underline flex items-center gap-0.5"
                         >
@@ -369,16 +395,44 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
                     ))}
                   </div>
 
-                  <div className="pt-2 border-t border-slate-200 flex justify-between items-baseline">
-                    <span className="text-xs text-slate-500 font-semibold">Total Amount:</span>
-                    <span className="text-base font-black text-slate-900 font-mono">
-                      Rs. {Number(sale.total).toFixed(2)}
-                    </span>
+                  <div className="pt-2 border-t border-slate-200 space-y-1">
+                    <div className="flex justify-between items-baseline">
+                      <span className="text-xs text-slate-500 font-semibold">Total Amount:</span>
+                      <span className="text-base font-black text-slate-900 font-mono">
+                        Rs. {Number(sale.total).toFixed(2)}
+                      </span>
+                    </div>
+                    {Number(sale.balance_due || 0) > 0 && currentStatus !== 'cancelled' ? (
+                      <div className="flex items-center justify-between text-[11px] bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl">
+                        <span className="text-emerald-800 font-semibold">
+                          Paid: Rs. {Number(sale.paid_amount || 0).toFixed(2)}
+                        </span>
+                        <span className="font-mono font-black text-amber-800">
+                          Balance: Rs. {Number(sale.balance_due || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    ) : Number(sale.advance_paid || 0) > 0 ? (
+                      <div className="flex items-center justify-between text-[11px] bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl text-emerald-800 font-semibold">
+                        <span>Advance: Rs. {Number(sale.advance_paid || 0).toFixed(2)}</span>
+                        <span>Paid in Full ✅</span>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
 
                 {/* Progress & WhatsApp Quick Actions Bar */}
                 <div className="p-3 bg-white border-t border-slate-200 space-y-2">
+                  {/* Collect Balance Action when balance is owed */}
+                  {Number(sale.balance_due || 0) > 0 && currentStatus !== 'cancelled' && (
+                    <button
+                      onClick={() => setSelectedSaleForCollect(sale)}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Collect Balance (Rs. {Number(sale.balance_due || 0).toFixed(2)})</span>
+                    </button>
+                  )}
+
                   {/* Status Progress Step Button */}
                   {currentStatus === 'pending' && (
                     <button
@@ -407,14 +461,36 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
                     </button>
                   )}
 
-                  {/* Secondary Action Row: WhatsApp Menu & View Receipt */}
-                  <div className="flex gap-2">
+                  {/* Direct Status Switcher (all 5 statuses -> triggers WhatsApp notification) */}
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Change order status"
+                      value={currentStatus}
+                      onChange={(e) => {
+                        const next = e.target.value as OrderStatus;
+                        if (next !== currentStatus) {
+                          handleStatusChange(sale, next, true);
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-white text-slate-800 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
+                    >
+                      <option value="pending">⏳ Queued / Pending</option>
+                      <option value="in_progress">⚙️ In Progress</option>
+                      <option value="ready">🎉 Ready for Pickup</option>
+                      <option value="completed">✅ Completed</option>
+                      <option value="cancelled">❌ Cancelled</option>
+                    </select>
+                  </div>
+
+                  {/* Secondary Action Row: WhatsApp, Edit Bill, View Receipt */}
+                  <div className="flex gap-1.5">
                     <button
                       onClick={() => {
                         setSelectedSaleForWhatsApp(sale);
                         setWhatsappMode('status');
+                        setWhatsappInitialStatus(currentStatus);
                       }}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs transition"
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs transition"
                       title="Send WhatsApp update or bill"
                     >
                       {/* WhatsApp Icon */}
@@ -425,8 +501,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
                     </button>
 
                     <button
+                      onClick={() => setSelectedSaleForEdit(sale)}
+                      className="flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition"
+                      title="Edit bill items, prices, or advance payment"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+
+                    <button
                       onClick={() => setSelectedSaleForReceipt(sale)}
-                      className="flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
+                      className="flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-xs transition"
                       title="View or reprint thermal bill"
                     >
                       <Printer className="w-3.5 h-3.5" />
@@ -459,8 +544,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ onNavigate }) => {
         <ReceiptModal
           sale={selectedSaleForReceipt}
           onClose={() => setSelectedSaleForReceipt(null)}
+          onSaleUpdated={(updated) => {
+            setSelectedSaleForReceipt(updated);
+            syncUpdatedSale(updated);
+          }}
         />
       )}
+
+      {/* Edit Bill Modal */}
+      <EditBillModal
+        isOpen={Boolean(selectedSaleForEdit)}
+        sale={selectedSaleForEdit}
+        onClose={() => setSelectedSaleForEdit(null)}
+        onSaved={syncUpdatedSale}
+      />
+
+      {/* Collect Balance Modal */}
+      <CollectPaymentModal
+        isOpen={Boolean(selectedSaleForCollect)}
+        sale={selectedSaleForCollect}
+        onClose={() => setSelectedSaleForCollect(null)}
+        onPaymentCollected={syncUpdatedSale}
+      />
 
       {/* WhatsApp QR Connect Modal */}
       <WhatsAppConnectModal
