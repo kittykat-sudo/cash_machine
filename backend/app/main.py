@@ -5,8 +5,9 @@ from contextlib import asynccontextmanager
 from sqlalchemy import text
 
 from app.config import settings
-from app.database import engine, Base
-from app.routers import auth, items, sales, expenses, cashbook, reports, whatsapp
+from app.database import engine, Base, SessionLocal
+from app.routers import auth, items, sales, expenses, cashbook, reports, whatsapp, customers
+from app.services.customer_service import backfill_customers_from_sales
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("chathura_cash_register")
@@ -18,14 +19,40 @@ async def lifespan(app: FastAPI):
         Base.metadata.create_all(bind=engine)
         logger.info("Database tables verified.")
 
-        # Ensure sales table has customer_phone, order_status, and notes columns
+        # Ensure sales table has newer columns (customer_phone, order_status, notes, advance/balance, updated_at)
         try:
             with engine.connect() as conn:
                 conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_phone TEXT;"))
                 conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS order_status TEXT NOT NULL DEFAULT 'completed';"))
                 conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS notes TEXT;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS advance_paid NUMERIC(12,2) NOT NULL DEFAULT 0;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2);"))
+                conn.execute(text("UPDATE sales SET paid_amount = total WHERE paid_amount IS NULL;"))
+                conn.execute(text("ALTER TABLE sales ALTER COLUMN paid_amount SET DEFAULT 0;"))
+                conn.execute(text("ALTER TABLE sales ALTER COLUMN paid_amount SET NOT NULL;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS balance_due NUMERIC(12,2) NOT NULL DEFAULT 0;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS tendered_amount NUMERIC(12,2);"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS change_amount NUMERIC(12,2) NOT NULL DEFAULT 0;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;"))
+                conn.execute(text("ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL;"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_name_lower ON customers (LOWER(name));"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_normalized_phone ON customers (normalized_phone);"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_last_visit ON customers (last_visit_at DESC, visit_count DESC);"))
+                conn.execute(text("""
+                    INSERT INTO sale_payments (sale_id, amount, payment_method, payment_type, note, created_at)
+                    SELECT s.id, s.paid_amount, s.payment_method, 'full', 'Initial payment (migrated)', s.created_at
+                    FROM sales s
+                    WHERE s.paid_amount > 0
+                      AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id);
+                """))
                 conn.commit()
-                logger.info("Sales schema columns (customer_phone, order_status, notes) verified.")
+                logger.info("Sales schema columns and payment history verified.")
+
+            # Backfill existing historical sales customers into the customers table
+            with SessionLocal() as backfill_db:
+                linked = backfill_customers_from_sales(backfill_db)
+                if linked:
+                    logger.info(f"Backfilled and linked {linked} historical sale(s) to customers table.")
         except Exception as col_err:
             logger.warning(f"Note on column verification: {col_err}")
 
@@ -59,6 +86,7 @@ app.include_router(expenses.router, prefix="/api")
 app.include_router(cashbook.router, prefix="/api")
 app.include_router(reports.router, prefix="/api")
 app.include_router(whatsapp.router, prefix="/api")
+app.include_router(customers.router, prefix="/api")
 
 @app.get("/")
 def root():

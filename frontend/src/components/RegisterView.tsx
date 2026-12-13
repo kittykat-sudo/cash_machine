@@ -3,9 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import { Item, CartItem, PaymentMethod, Sale, OrderStatus } from '../types';
 import { fetchItems, createSale } from '../services/api';
-import { sanitizeWhatsAppNumber, formatDisplayPhone } from '../services/whatsapp';
 import { KeypadModal } from './KeypadModal';
 import { ReceiptModal } from './ReceiptModal';
+import { RecentBillsModal } from './RecentBillsModal';
+import { EditBillModal } from './EditBillModal';
+import { CollectPaymentModal } from './CollectPaymentModal';
+import { CustomerLookupFields } from './CustomerLookupFields';
 import {
   Plus,
   Minus,
@@ -18,10 +21,10 @@ import {
   Banknote,
   Building2,
   RotateCcw,
-  User,
-  Phone,
   Clock,
-  FileText,
+  Receipt,
+  Calculator,
+  Wallet,
 } from 'lucide-react';
 
 interface RegisterViewProps {
@@ -40,10 +43,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
   const [discount, setDiscount] = useState<number>(0);
   const [taxAmount, setTaxAmount] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paymentMode, setPaymentMode] = useState<'full' | 'advance'>('full');
+  const [advanceText, setAdvanceText] = useState<string>('');
+  const [customerPayingText, setCustomerPayingText] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
+
+  // Quick Bill History / Edit / Collect Balance modals right from Register
+  const [recentBillsOpen, setRecentBillsOpen] = useState<boolean>(false);
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
+  const [collectingSale, setCollectingSale] = useState<Sale | null>(null);
 
   // Keypad state
   const [keypadConfig, setKeypadConfig] = useState<{
@@ -157,6 +168,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
     setJobNotes('');
     setDiscount(0);
     setTaxAmount(0);
+    setPaymentMode('full');
+    setAdvanceText('');
+    setCustomerPayingText('');
   };
 
   const openKeypadForQty = (index: number) => {
@@ -173,6 +187,30 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
     });
   };
 
+  const openKeypadForPrice = (index: number) => {
+    const item = cart[index];
+    setKeypadConfig({
+      open: true,
+      title: `Unit Price for: ${item.description}`,
+      initialVal: item.unit_price,
+      unit: 'Rs.',
+      onConfirm: (val) => {
+        if (val >= 0) {
+          setCart((prev) => {
+            const next = [...prev];
+            next[index] = {
+              ...next[index],
+              unit_price: val,
+              line_total: next[index].quantity * val,
+            };
+            return next;
+          });
+        }
+        setKeypadConfig((k) => ({ ...k, open: false }));
+      },
+    });
+  };
+
   const openKeypadForDiscount = () => {
     setKeypadConfig({
       open: true,
@@ -181,6 +219,59 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
       unit: 'Rs.',
       onConfirm: (val) => {
         setDiscount(val);
+        setKeypadConfig((k) => ({ ...k, open: false }));
+      },
+    });
+  };
+
+  const subtotal = cart.reduce((acc, curr) => acc + curr.line_total, 0);
+  const netTotal = Math.max(0, Number((subtotal - discount + taxAmount).toFixed(2)));
+  const rawAdvanceVal = Math.max(0, Number((parseFloat(advanceText) || 0).toFixed(2)));
+  const effectiveAdvance =
+    paymentMode === 'full' ? netTotal : Math.min(rawAdvanceVal, netTotal);
+  const balanceDue =
+    paymentMode === 'full'
+      ? 0
+      : Math.max(0, Number((netTotal - effectiveAdvance).toFixed(2)));
+
+  const amountToSettleNow = paymentMode === 'full' ? netTotal : effectiveAdvance;
+  const hasCustomerPayingInput = customerPayingText.trim() !== '';
+  const parsedCustomerPaying = hasCustomerPayingInput
+    ? Math.max(0, Number((parseFloat(customerPayingText) || 0).toFixed(2)))
+    : amountToSettleNow;
+  const isShortPayment =
+    hasCustomerPayingInput && parsedCustomerPaying < amountToSettleNow;
+  const shortBy = Math.max(
+    0,
+    Number((amountToSettleNow - parsedCustomerPaying).toFixed(2))
+  );
+  const changeToReturn = Math.max(
+    0,
+    Number((parsedCustomerPaying - amountToSettleNow).toFixed(2))
+  );
+
+  const openKeypadForAdvance = () => {
+    setKeypadConfig({
+      open: true,
+      title: `Advance Payment (Total Rs. ${netTotal.toFixed(2)})`,
+      initialVal: effectiveAdvance,
+      unit: 'Rs.',
+      onConfirm: (val) => {
+        const clamped = Math.min(Math.max(0, val), netTotal);
+        setAdvanceText(clamped > 0 ? clamped.toString() : '0');
+        setKeypadConfig((k) => ({ ...k, open: false }));
+      },
+    });
+  };
+
+  const openKeypadForCustomerPaying = () => {
+    setKeypadConfig({
+      open: true,
+      title: `Customer Paying (Due Now Rs. ${amountToSettleNow.toFixed(2)})`,
+      initialVal: parsedCustomerPaying,
+      unit: 'Rs.',
+      onConfirm: (val) => {
+        setCustomerPayingText(val >= 0 ? val.toString() : '');
         setKeypadConfig((k) => ({ ...k, open: false }));
       },
     });
@@ -204,18 +295,19 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
     setCustomQty(1);
   };
 
-  const subtotal = cart.reduce((acc, curr) => acc + curr.line_total, 0);
-  const netTotal = Math.max(0, subtotal - discount + taxAmount);
-
   const handleCheckout = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || isShortPayment) return;
     try {
       setSubmitting(true);
+      const isAdvance = paymentMode === 'advance';
       const created = await createSale({
         items: cart,
         discount,
         tax_amount: taxAmount,
         payment_method: paymentMethod,
+        advance_paid: isAdvance ? effectiveAdvance : 0,
+        paid_amount: isAdvance ? effectiveAdvance : netTotal,
+        tendered_amount: parsedCustomerPaying,
         customer_name: customerName.trim() || null,
         customer_phone: customerPhone.trim() || null,
         order_status: isJobOrder ? jobStatus : 'completed',
@@ -233,7 +325,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-[calc(100vh-65px)] overflow-hidden">
+    <div className="flex flex-col lg:flex-row h-[calc(100vh-56px)] md:h-screen overflow-hidden">
       {/* LEFT: Item Selection & Categories (Counter Speed Grid) */}
       <div className="flex-1 flex flex-col p-4 overflow-hidden border-r border-slate-200">
         {/* Search & Custom Item Bar */}
@@ -315,26 +407,37 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
       </div>
 
       {/* RIGHT: Running Bill Panel (Receipt Tape) */}
-      <div className="w-full lg:w-[420px] bg-white flex flex-col h-full shadow-lg border-l border-slate-200">
+      <div className="w-full lg:w-[440px] bg-white flex flex-col h-full shadow-lg border-l border-slate-200">
         {/* Running Bill Header */}
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-bold text-slate-900 text-base">Current Bill</h2>
             <p className="text-xs text-slate-500">{cart.length} item(s) on receipt</p>
           </div>
-          {cart.length > 0 && (
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={clearCart}
-              className="flex items-center gap-1 text-xs text-rose-600 hover:text-rose-800 font-semibold px-2 py-1 rounded-lg hover:bg-rose-50 transition"
+              type="button"
+              onClick={() => setRecentBillsOpen(true)}
+              className="flex items-center gap-1 text-xs text-slate-700 hover:text-slate-950 font-semibold px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 transition shadow-sm"
+              title="View, edit bills, or collect advance balances"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Clear</span>
+              <Receipt className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Edit / Bills</span>
             </button>
-          )}
+            {cart.length > 0 && (
+              <button
+                onClick={clearCart}
+                className="flex items-center gap-1 text-xs text-rose-600 hover:text-rose-800 font-semibold px-2 py-1.5 rounded-lg hover:bg-rose-50 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Receipt Line Items List */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-2 divide-y divide-slate-100">
+        <div className="flex-1 min-h-[120px] overflow-y-auto p-3 space-y-2 divide-y divide-slate-100">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 p-6 text-center">
               <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mb-3">
@@ -352,9 +455,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
                   <div className="font-semibold text-sm text-slate-800 truncate">
                     {line.description}
                   </div>
-                  <div className="text-xs text-slate-500 font-mono">
-                    Rs. {line.unit_price.toFixed(2)} each
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openKeypadForPrice(idx)}
+                    className="text-xs text-slate-500 hover:text-emerald-700 font-mono flex items-center gap-1"
+                    title="Tap to adjust unit price"
+                  >
+                    <span>Rs. {line.unit_price.toFixed(2)} each</span>
+                    <Edit2 className="w-2.5 h-2.5 opacity-60" />
+                  </button>
                 </div>
 
                 {/* Quantity Controls & Quick Keypad */}
@@ -401,200 +510,412 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
         </div>
 
         {/* Bill Summary & Payment Method */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3">
-          {/* Subtotal & Adjustments */}
-          <div className="space-y-1.5 text-xs text-slate-600">
-            <div className="flex justify-between">
-              <span>Subtotal:</span>
-              <span className="font-semibold text-slate-800 font-mono">
-                Rs. {subtotal.toFixed(2)}
-              </span>
+        <div className="bg-slate-50 border-t border-slate-200 flex flex-col max-h-[60vh] shrink-0">
+          <div className="p-3.5 overflow-y-auto space-y-2.5">
+            {/* Subtotal & Adjustments */}
+            <div className="space-y-1 text-xs text-slate-600">
+              <div className="flex justify-between">
+                <span>Subtotal:</span>
+                <span className="font-semibold text-slate-800 font-mono">
+                  Rs. {subtotal.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="flex justify-between items-center">
+                <button
+                  onClick={openKeypadForDiscount}
+                  className="flex items-center gap-1 text-emerald-700 font-medium hover:underline"
+                >
+                  <Edit2 className="w-3 h-3" />
+                  <span>Discount:</span>
+                </button>
+                <span className="font-semibold text-emerald-700 font-mono">
+                  - Rs. {discount.toFixed(2)}
+                </span>
+              </div>
             </div>
 
-            <div className="flex justify-between items-center">
-              <button
-                onClick={openKeypadForDiscount}
-                className="flex items-center gap-1 text-emerald-700 font-medium hover:underline"
-              >
-                <Edit2 className="w-3 h-3" />
-                <span>Discount:</span>
-              </button>
-              <span className="font-semibold text-emerald-700 font-mono">
-                - Rs. {discount.toFixed(2)}
-              </span>
-            </div>
-          </div>
+            {/* Customer Name & WhatsApp Phone (Debounced Paginated Directory Lookup) */}
+            <div className="space-y-2">
+              <CustomerLookupFields
+                customerName={customerName}
+                customerPhone={customerPhone}
+                onCustomerNameChange={setCustomerName}
+                onCustomerPhoneChange={setCustomerPhone}
+                layout="stacked"
+                pageSize={6}
+                debounceMs={300}
+              />
 
-          {/* Customer Name & WhatsApp Phone */}
-          <div className="space-y-2">
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                  Customer Name <span className="text-slate-400 font-normal lowercase">(optional)</span>
-                </label>
-                {customerName && (
+              {/* Order Fulfillment Type Toggle (Instant vs Job Order) */}
+              <div className="pt-0.5">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
+                    Order Type & Progress
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-1 bg-slate-200/80 p-0.5 rounded-xl text-[11px] font-bold">
                   <button
                     type="button"
-                    onClick={() => setCustomerName('')}
-                    className="text-[10px] text-slate-400 hover:text-rose-500 font-medium"
+                    onClick={() => setIsJobOrder(false)}
+                    className={`py-1 rounded-lg transition ${
+                      !isJobOrder
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    clear
+                    ⚡ Instant Sale
                   </button>
-                )}
-              </div>
-              <div className="relative">
-                <User className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Walk-in / Customer name..."
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm"
-                />
-              </div>
-            </div>
-
-            {/* WhatsApp Mobile Number */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wide flex items-center gap-1">
-                  <Phone className="w-3 h-3 text-emerald-600" />
-                  <span>WhatsApp Number</span>
-                </label>
-                {customerPhone && (
-                  <span className="text-[10px] font-mono text-emerald-700 font-semibold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                    {formatDisplayPhone(customerPhone)}
-                  </span>
-                )}
-              </div>
-              <div className="relative">
-                <div className="absolute left-3 top-2 flex items-center pointer-events-none">
-                  <svg className="w-3.5 h-3.5 fill-emerald-600" viewBox="0 0 24 24">
-                    <path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.711 2.598 2.669-.699c.969.529 1.831.815 2.791.815 3.182 0 5.768-2.586 5.768-5.767.001-3.18-2.585-5.766-5.768-5.766zm9.965 5.766c0 5.519-4.481 10-10 10-1.748 0-3.385-.45-4.819-1.238l-7.177 1.88 1.916-6.996c-.859-1.488-1.353-3.216-1.353-5.056 0-5.519 4.481-10 10-10 5.519 0 10 4.481 10 10z" />
-                  </svg>
+                  <button
+                    type="button"
+                    onClick={() => setIsJobOrder(true)}
+                    className={`py-1 rounded-lg transition ${
+                      isJobOrder
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    📁 Job Order
+                  </button>
                 </div>
-                <input
-                  type="tel"
-                  placeholder="e.g. 077 8683088"
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm"
-                />
+
+                {/* Extra controls if Job Order */}
+                {isJobOrder && (
+                  <div className="mt-2 p-2 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-emerald-950 flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-emerald-700" />
+                        <span>Initial Progress:</span>
+                      </span>
+                      <select
+                        value={jobStatus}
+                        onChange={(e) => setJobStatus(e.target.value as OrderStatus)}
+                        className="bg-white border border-emerald-300 text-emerald-900 text-[11px] rounded-lg px-2 py-0.5 font-bold focus:outline-none"
+                      >
+                        <option value="pending">⏳ Queued / Waiting</option>
+                        <option value="in_progress">⚙️ Printing / Processing</option>
+                        <option value="ready">🎉 Ready for Pickup</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <input
+                        type="text"
+                        placeholder="Special job instructions (e.g. 50 spiral sets)..."
+                        value={jobNotes}
+                        onChange={(e) => setJobNotes(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Order Fulfillment Type Toggle (Instant vs Job Order) */}
-            <div className="pt-1">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
-                  Order Type & Progress
-                </label>
+            {/* Payment Method Selector */}
+            <div>
+              <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wide block mb-1">
+                Payment Method
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['cash', 'card', 'bank'] as PaymentMethod[]).map((m) => {
+                  const Icon = m === 'cash' ? Banknote : m === 'card' ? CreditCard : Building2;
+                  const isSelected = paymentMethod === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setPaymentMethod(m)}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 rounded-xl text-xs font-bold capitalize transition border ${
+                        isSelected
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{m}</span>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+
+            {/* Full vs Advance Payment Toggle */}
+            <div>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide block mb-1">
+                Payment Mode (Full / Advance)
+              </label>
               <div className="grid grid-cols-2 gap-1 bg-slate-200/80 p-0.5 rounded-xl text-[11px] font-bold">
                 <button
                   type="button"
-                  onClick={() => setIsJobOrder(false)}
+                  onClick={() => {
+                    setPaymentMode('full');
+                    setAdvanceText('');
+                  }}
                   className={`py-1 rounded-lg transition ${
-                    !isJobOrder
+                    paymentMode === 'full'
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  ⚡ Instant Sale
+                  ✅ Full Payment
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsJobOrder(true)}
-                  className={`py-1 rounded-lg transition ${
-                    isJobOrder
-                      ? 'bg-emerald-600 text-white shadow-sm'
+                  onClick={() => {
+                    setPaymentMode('advance');
+                  }}
+                  className={`py-1 rounded-lg transition flex items-center justify-center gap-1 ${
+                    paymentMode === 'advance'
+                      ? 'bg-amber-500 text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  📁 Job Order
+                  <Wallet className="w-3 h-3" />
+                  <span>Advance / Balance</span>
                 </button>
               </div>
 
-              {/* Extra controls if Job Order */}
-              {isJobOrder && (
-                <div className="mt-2 p-2 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-emerald-950 flex items-center gap-1">
-                      <Clock className="w-3 h-3 text-emerald-700" />
-                      <span>Initial Progress:</span>
-                    </span>
-                    <select
-                      value={jobStatus}
-                      onChange={(e) => setJobStatus(e.target.value as OrderStatus)}
-                      className="bg-white border border-emerald-300 text-emerald-900 text-[11px] rounded-lg px-2 py-0.5 font-bold focus:outline-none"
-                    >
-                      <option value="pending">⏳ Queued / Waiting</option>
-                      <option value="in_progress">⚙️ Printing / Processing</option>
-                      <option value="ready">🎉 Ready for Pickup</option>
-                    </select>
+              {paymentMode === 'full' ? (
+                <div className="mt-2 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-emerald-950 whitespace-nowrap">
+                      Customer Paying (Rs.):
+                    </label>
+                    <div className="flex items-center gap-1 flex-1 max-w-[175px]">
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder={netTotal.toFixed(2)}
+                        value={customerPayingText}
+                        onChange={(e) => setCustomerPayingText(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-xs font-mono font-bold text-right focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={openKeypadForCustomerPaying}
+                        title="Open keypad"
+                        className="p-1.5 bg-white border border-emerald-300 rounded-lg text-emerald-800 hover:bg-emerald-100 transition"
+                      >
+                        <Calculator className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div>
-                    <input
-                      type="text"
-                      placeholder="Special job instructions (e.g. 50 spiral sets)..."
-                      value={jobNotes}
-                      onChange={(e) => setJobNotes(e.target.value)}
-                      className="w-full px-2.5 py-1 bg-white border border-emerald-200 rounded-lg text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
+                  {/* Quick Cash Note Chips */}
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setCustomerPayingText('')}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition ${
+                        !hasCustomerPayingInput
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white hover:bg-emerald-100 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      Exact
+                    </button>
+                    {[500, 1000, 2000, 5000].map((noteVal) => (
+                      <button
+                        key={noteVal}
+                        type="button"
+                        onClick={() => setCustomerPayingText(noteVal.toString())}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition ${
+                          customerPayingText === noteVal.toString()
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white hover:bg-emerald-100 border-emerald-200 text-emerald-900'
+                        }`}
+                      >
+                        Rs. {noteVal}
+                      </button>
+                    ))}
                   </div>
+
+                  {/* Change / Balance to Return */}
+                  <div className="pt-1.5 border-t border-emerald-200/80 flex items-center justify-between text-[11px]">
+                    {isShortPayment ? (
+                      <>
+                        <span className="text-rose-700 font-bold">
+                          Short by: <span className="font-mono">Rs. {shortBy.toFixed(2)}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaymentMode('advance');
+                            setAdvanceText(parsedCustomerPaying.toString());
+                            setCustomerPayingText('');
+                          }}
+                          className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold transition"
+                        >
+                          Switch to Advance
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-slate-600 font-semibold">
+                          Paying: <span className="font-mono font-bold text-slate-900">Rs. {parsedCustomerPaying.toFixed(2)}</span>
+                        </span>
+                        <span className="text-emerald-800 font-extrabold">
+                          Balance Return: <span className="font-mono text-xs">Rs. {changeToReturn.toFixed(2)}</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2 p-2.5 bg-amber-50/80 border border-amber-200 rounded-xl space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-amber-950 whitespace-nowrap">
+                      Advance Paid (Rs.):
+                    </label>
+                    <div className="flex items-center gap-1 flex-1 max-w-[170px]">
+                      <input
+                        type="number"
+                        min="0"
+                        max={netTotal}
+                        step="any"
+                        placeholder="0.00"
+                        value={advanceText}
+                        onChange={(e) => setAdvanceText(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold text-right focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={openKeypadForAdvance}
+                        title="Open keypad"
+                        className="p-1.5 bg-white border border-amber-300 rounded-lg text-amber-800 hover:bg-amber-100 transition"
+                      >
+                        <Calculator className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick percentage buttons */}
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: 'Rs. 0 (Pay Later)', val: '0' },
+                      { label: '25%', val: Number((netTotal * 0.25).toFixed(2)).toString() },
+                      { label: '50%', val: Number((netTotal * 0.5).toFixed(2)).toString() },
+                      { label: '75%', val: Number((netTotal * 0.75).toFixed(2)).toString() },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setAdvanceText(preset.val)}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 border border-amber-200 text-[10px] font-bold text-amber-900 transition"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Balance summary */}
+                  <div className="pt-1.5 border-t border-amber-200/80 flex items-center justify-between text-[11px]">
+                    <span className="text-emerald-800 font-semibold">
+                      Paid Now: <span className="font-mono font-bold">Rs. {effectiveAdvance.toFixed(2)}</span>
+                    </span>
+                    <span className="text-rose-700 font-extrabold">
+                      Balance Due: <span className="font-mono">Rs. {balanceDue.toFixed(2)}</span>
+                    </span>
+                  </div>
+
+                  {/* Customer Paying & Change Return for Advance */}
+                  {effectiveAdvance > 0 && (
+                    <div className="pt-1.5 border-t border-amber-200/80 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-amber-950 whitespace-nowrap">
+                          Customer Paying (Rs.):
+                        </label>
+                        <div className="flex items-center gap-1 flex-1 max-w-[170px]">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder={effectiveAdvance.toFixed(2)}
+                            value={customerPayingText}
+                            onChange={(e) => setCustomerPayingText(e.target.value)}
+                            className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold text-right focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={openKeypadForCustomerPaying}
+                            title="Open keypad"
+                            className="p-1.5 bg-white border border-amber-300 rounded-lg text-amber-800 hover:bg-amber-100 transition"
+                          >
+                            <Calculator className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        {isShortPayment ? (
+                          <span className="text-rose-700 font-bold">
+                            Cash given is less than advance by Rs. {shortBy.toFixed(2)}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-slate-600 font-semibold">
+                              Cash Given: <span className="font-mono font-bold">Rs. {parsedCustomerPaying.toFixed(2)}</span>
+                            </span>
+                            <span className="text-emerald-800 font-extrabold">
+                              Balance Return: <span className="font-mono">Rs. {changeToReturn.toFixed(2)}</span>
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {balanceDue > 0 && !customerName.trim() && !customerPhone.trim() && (
+                    <p className="text-[10px] text-amber-800 italic leading-tight">
+                      Tip: Enter customer name or WhatsApp number above to track who owes this balance.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Payment Method Selector */}
-          <div>
-            <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wide block mb-1.5">
-              Payment Method
-            </label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['cash', 'card', 'bank'] as PaymentMethod[]).map((m) => {
-                const Icon = m === 'cash' ? Banknote : m === 'card' ? CreditCard : Building2;
-                const isSelected = paymentMethod === m;
-                return (
-                  <button
-                    key={m}
-                    onClick={() => setPaymentMethod(m)}
-                    className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold capitalize transition border ${
-                      isSelected
-                        ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{m}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Large Total & Print Button */}
-          <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
+          {/* Large Total & Print Button (Pinned at bottom) */}
+          <div className="px-4 py-3 bg-white border-t border-slate-200 flex items-center justify-between shrink-0">
             <div>
-              <span className="text-xs text-slate-500 font-bold block uppercase">Net Total</span>
-              <span className="text-2xl font-black text-slate-900 font-mono tracking-tight">
+              <span className="text-[11px] text-slate-500 font-bold block uppercase">
+                {paymentMode === 'advance' && balanceDue > 0 ? 'Net Total / Balance' : 'Net Total'}
+              </span>
+              <span className="text-xl font-black text-slate-900 font-mono tracking-tight block leading-tight">
                 Rs. {netTotal.toFixed(2)}
               </span>
+              {paymentMode === 'advance' && balanceDue > 0 && (
+                <span className="text-[11px] font-bold text-amber-700 font-mono block">
+                  Adv: Rs. {effectiveAdvance.toFixed(0)} • Bal: Rs. {balanceDue.toFixed(2)}
+                </span>
+              )}
+              {changeToReturn > 0 && !isShortPayment && (
+                <span className="text-[11px] font-bold text-emerald-700 font-mono block">
+                  Return: Rs. {changeToReturn.toFixed(2)}
+                </span>
+              )}
             </div>
 
             <button
               onClick={handleCheckout}
-              disabled={cart.length === 0 || submitting}
-              className={`flex items-center gap-2 px-6 py-3.5 rounded-2xl font-extrabold text-base shadow-lg transition-all ${
-                cart.length === 0 || submitting
+              disabled={cart.length === 0 || submitting || isShortPayment}
+              className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-extrabold text-sm shadow-lg transition-all ${
+                cart.length === 0 || submitting || isShortPayment
                   ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                  : paymentMode === 'advance' && balanceDue > 0
+                  ? 'bg-amber-600 hover:bg-amber-700 active:scale-98 text-white shadow-amber-600/30'
                   : 'bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white shadow-emerald-600/30'
               }`}
             >
               <Printer className="w-5 h-5" />
-              <span>{submitting ? 'Recording...' : 'Print & Complete'}</span>
+              <span>
+                {submitting
+                  ? 'Recording...'
+                  : paymentMode === 'advance' && balanceDue > 0
+                  ? 'Save Advance Bill'
+                  : 'Print & Complete'}
+              </span>
             </button>
           </div>
         </div>
@@ -688,8 +1009,46 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onSaleCompleted }) =
 
       {/* Bill Receipt Preview Modal */}
       {completedSale && (
-        <ReceiptModal sale={completedSale} onClose={() => setCompletedSale(null)} />
+        <ReceiptModal
+          sale={completedSale}
+          onClose={() => setCompletedSale(null)}
+          onSaleUpdated={(updated) => {
+            setCompletedSale(updated);
+            onSaleCompleted();
+          }}
+        />
       )}
+
+      {/* Recent Bills Modal */}
+      <RecentBillsModal
+        isOpen={recentBillsOpen}
+        onClose={() => setRecentBillsOpen(false)}
+        onEditBill={(sale) => setEditingSale(sale)}
+        onCollectBalance={(sale) => setCollectingSale(sale)}
+        onViewReceipt={(sale) => setCompletedSale(sale)}
+      />
+
+      {/* Edit Bill Modal */}
+      <EditBillModal
+        isOpen={Boolean(editingSale)}
+        sale={editingSale}
+        onClose={() => setEditingSale(null)}
+        onSaved={(updated) => {
+          setCompletedSale(updated);
+          onSaleCompleted();
+        }}
+      />
+
+      {/* Collect Balance Payment Modal */}
+      <CollectPaymentModal
+        isOpen={Boolean(collectingSale)}
+        sale={collectingSale}
+        onClose={() => setCollectingSale(null)}
+        onPaymentCollected={(updated) => {
+          setCompletedSale(updated);
+          onSaleCompleted();
+        }}
+      />
     </div>
   );
 };

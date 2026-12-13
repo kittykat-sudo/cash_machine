@@ -1,29 +1,34 @@
-const express = require('express');
-const cors = require('cors');
-const fs = require('fs');
-const path = require('path');
-const pino = require('pino');
-const QRCode = require('qrcode');
-const {
-  default: makeWASocket,
+import express from 'express';
+import cors from 'cors';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import makeWASocket, {
   useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
   DisconnectReason,
   fetchLatestBaileysVersion,
-  delay,
   Browsers,
-} = require('@whiskeysockets/baileys');
+} from '@whiskeysockets/baileys';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '30mb' }));
 
 const PORT = process.env.PORT || 3001;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(__dirname, 'auth_info_baileys');
-const DEFAULT_SHOP_PHONE = process.env.SHOP_WHATSAPP_NUMBER || '0720129297';
+const DEFAULT_SHOP_PHONE = process.env.SHOP_WHATSAPP_NUMBER || '0718865022';
 
 if (!fs.existsSync(AUTH_DIR)) {
   fs.mkdirSync(AUTH_DIR, { recursive: true });
 }
+
+const baileysLogger = pino({ level: 'silent' });
 
 let sock = null;
 let isConnected = false;
@@ -67,15 +72,23 @@ async function connectToWhatsApp() {
 
   try {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
+    const { version, isLatest } = await fetchLatestBaileysVersion().catch(() => ({
+      version: [2, 3000, 1027934701],
+      isLatest: false,
+    }));
+    console.log(`[WhatsApp Bridge] Initializing with WA Web v${version.join('.')} (isLatest=${isLatest})`);
 
     sock = makeWASocket({
       version,
-      auth: state,
-      logger: pino({ level: 'silent' }),
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
+      },
+      logger: baileysLogger,
       browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
+      defaultQueryTimeoutMs: 60000,
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -100,7 +113,7 @@ async function connectToWhatsApp() {
         latestPairingCode = null;
         connectedUser = sock.user;
 
-        const userPhone = sock.user?.id ? sock.user.id.split(':')[0] : DEFAULT_SHOP_PHONE;
+        const userPhone = sock.user?.id ? sock.user.id.split(':')[0].split('@')[0] : DEFAULT_SHOP_PHONE;
         console.log(`[WhatsApp Bridge] Connected successfully as ${userPhone}`);
       }
 
@@ -113,7 +126,9 @@ async function connectToWhatsApp() {
         const reason = lastDisconnect?.error?.message || 'unknown';
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
-        console.log(`[WhatsApp Bridge] Connection closed (code: ${statusCode}, reason: ${reason}). Reconnect: ${shouldReconnect}`);
+        console.log(
+          `[WhatsApp Bridge] Connection closed (code: ${statusCode}, reason: ${reason}). Reconnect: ${shouldReconnect}`
+        );
 
         if (shouldReconnect) {
           setTimeout(() => {
@@ -208,7 +223,34 @@ app.post('/pairing-code', async (req, res) => {
   }
 });
 
-// 3. Send WhatsApp message directly from the linked account
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+async function resolveWhatsAppJid(phone) {
+  const cleaned = cleanPhone(phone);
+  if (!cleaned || cleaned.length < 9) {
+    return { error: `Invalid recipient phone number: ${phone}`, status: 400 };
+  }
+
+  let targetJid = `${cleaned}@s.whatsapp.net`;
+  try {
+    const results = await sock.onWhatsApp(cleaned);
+    if (Array.isArray(results)) {
+      const match = results.find((r) => r?.exists);
+      if (!match) {
+        return { error: `Phone number ${phone} is not registered on WhatsApp.`, status: 400 };
+      }
+      if (match.jid) {
+        targetJid = match.jid;
+      }
+    }
+  } catch (lookupErr) {
+    console.warn(`[WhatsApp Bridge] onWhatsApp lookup skipped for ${cleaned}:`, lookupErr?.message || lookupErr);
+  }
+
+  return { cleaned, targetJid };
+}
+
+// 3. Send WhatsApp text message directly from the linked account
 app.post('/send', async (req, res) => {
   const { phone, message } = req.body || {};
 
@@ -222,37 +264,157 @@ app.post('/send', async (req, res) => {
   if (!isConnected || !sock) {
     return res.status(503).json({
       success: false,
-      error: 'WhatsApp account is not connected. Please scan the QR code to link your account (0720129297).',
+      error: `WhatsApp account is not connected. Please scan the QR code to link your account (${DEFAULT_SHOP_PHONE}).`,
       requiresLinking: true,
     });
   }
 
-  const cleaned = cleanPhone(phone);
-  if (!cleaned || cleaned.length < 9) {
-    return res.status(400).json({
+  const resolved = await resolveWhatsAppJid(phone);
+  if (resolved.error) {
+    return res.status(resolved.status || 400).json({
       success: false,
-      error: `Invalid recipient phone number: ${phone}`,
+      error: resolved.error,
     });
   }
 
-  const jid = `${cleaned}@s.whatsapp.net`;
+  const { cleaned, targetJid } = resolved;
 
   try {
-    console.log(`[WhatsApp Bridge] Sending message to ${jid}...`);
-    const sent = await sock.sendMessage(jid, { text: message });
+    console.log(`[WhatsApp Bridge] Sending message to ${targetJid}...`);
+    const sent = await sock.sendMessage(targetJid, { text: message });
 
-    console.log(`[WhatsApp Bridge] Successfully sent message ID: ${sent.key.id} to ${cleaned}`);
+    console.log(`[WhatsApp Bridge] Successfully sent message ID: ${sent?.key?.id} to ${targetJid}`);
     return res.json({
       success: true,
       phone: cleaned,
-      messageId: sent.key.id,
-      timestamp: sent.messageTimestamp,
+      jid: targetJid,
+      messageId: sent?.key?.id,
+      timestamp: sent?.messageTimestamp,
     });
   } catch (error) {
-    console.error(`[WhatsApp Bridge] Failed to send message to ${jid}:`, error);
+    console.error(`[WhatsApp Bridge] Failed to send message to ${targetJid}:`, error);
     return res.status(500).json({
       success: false,
       error: error?.message || 'Failed to deliver message via WhatsApp',
+    });
+  }
+});
+
+// 3b. Send WhatsApp image(s) (JPEG/PNG) with optional caption below, or text-only
+app.post('/send-media', async (req, res) => {
+  const { phone, caption = '', images = [] } = req.body || {};
+  const trimmedCaption = typeof caption === 'string' ? caption.trim() : '';
+  const imageList = Array.isArray(images) ? images : [];
+
+  if (!phone) {
+    return res.status(400).json({
+      success: false,
+      error: '"phone" field is required.',
+    });
+  }
+
+  if (imageList.length === 0 && !trimmedCaption) {
+    return res.status(400).json({
+      success: false,
+      error: 'Provide at least one image or a message caption to send.',
+    });
+  }
+
+  if (!isConnected || !sock) {
+    return res.status(503).json({
+      success: false,
+      error: `WhatsApp account is not connected. Please scan the QR code to link your account (${DEFAULT_SHOP_PHONE}).`,
+      requiresLinking: true,
+    });
+  }
+
+  const resolved = await resolveWhatsAppJid(phone);
+  if (resolved.error) {
+    return res.status(resolved.status || 400).json({
+      success: false,
+      error: resolved.error,
+    });
+  }
+
+  const { cleaned, targetJid } = resolved;
+
+  try {
+    const messageIds = [];
+
+    if (imageList.length === 0) {
+      console.log(`[WhatsApp Bridge] Sending text broadcast to ${targetJid}...`);
+      const sent = await sock.sendMessage(targetJid, { text: trimmedCaption });
+      if (sent?.key?.id) messageIds.push(sent.key.id);
+    } else {
+      for (let i = 0; i < imageList.length; i++) {
+        const img = imageList[i];
+        if (!img || typeof img.data !== 'string' || !img.data.trim()) {
+          return res.status(400).json({
+            success: false,
+            error: `Image #${i + 1} is missing base64 data.`,
+          });
+        }
+
+        let rawMime = (img.mimetype || 'image/jpeg').toLowerCase().trim();
+        let rawBase64 = img.data.trim();
+        const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,(.+)$/i);
+        if (dataUrlMatch) {
+          rawMime = dataUrlMatch[1].toLowerCase().trim();
+          rawBase64 = dataUrlMatch[2];
+        }
+
+        if (!ALLOWED_IMAGE_MIMES.has(rawMime)) {
+          return res.status(400).json({
+            success: false,
+            error: `Unsupported image type "${rawMime}". Please attach JPEG or PNG images.`,
+          });
+        }
+
+        const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+        const imgBuffer = Buffer.from(rawBase64, 'base64');
+        if (!imgBuffer.length) {
+          return res.status(400).json({
+            success: false,
+            error: `Image #${i + 1} is empty or invalid.`,
+          });
+        }
+
+        // Attach caption to the last image so the text renders directly below the image(s)
+        const isLastImage = i === imageList.length - 1;
+        const payload = {
+          image: imgBuffer,
+          mimetype: normalizedMime,
+        };
+        if (isLastImage && trimmedCaption) {
+          payload.caption = trimmedCaption;
+        }
+
+        console.log(
+          `[WhatsApp Bridge] Sending image ${i + 1}/${imageList.length} (${normalizedMime}, ${imgBuffer.length} bytes) to ${targetJid}...`
+        );
+        const sent = await sock.sendMessage(targetJid, payload);
+        if (sent?.key?.id) messageIds.push(sent.key.id);
+
+        if (!isLastImage) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+    }
+
+    console.log(`[WhatsApp Bridge] Media send succeeded to ${targetJid} (${messageIds.length} msg)`);
+    return res.json({
+      success: true,
+      phone: cleaned,
+      jid: targetJid,
+      messageId: messageIds[messageIds.length - 1] || null,
+      messageIds,
+      count: messageIds.length,
+    });
+  } catch (error) {
+    console.error(`[WhatsApp Bridge] Failed to send media to ${targetJid}:`, error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to deliver media via WhatsApp',
     });
   }
 });

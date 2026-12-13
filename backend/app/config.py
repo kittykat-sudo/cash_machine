@@ -16,9 +16,12 @@ class Settings(BaseSettings):
     APP_TIMEZONE: str = os.getenv("APP_TIMEZONE", "Asia/Colombo")
     DEFAULT_CURRENCY: str = os.getenv("DEFAULT_CURRENCY", "LKR")
     SHOP_NAME: str = os.getenv("SHOP_NAME", "Chathura Printers")
-    SHOP_PHONE: str = os.getenv("SHOP_PHONE", "072 0129297 / 077-8683088")
-    SHOP_WHATSAPP_NUMBER: str = os.getenv("SHOP_WHATSAPP_NUMBER", "0720129297")
-    SHOP_ADDRESS: str = os.getenv("SHOP_ADDRESS", "No. 6A, Sri Hemananda Mw, Joolgaha, Galle")
+    SHOP_PHONE: str = os.getenv("SHOP_PHONE", "0718865022 / 0778683088")
+    SHOP_WHATSAPP_NUMBER: str = os.getenv("SHOP_WHATSAPP_NUMBER", "0718865022")
+    SHOP_ADDRESS: str = os.getenv("SHOP_ADDRESS", "No.6A, Sri Hemananda Mw, Joolgaha, Galle.")
+    SHOP_GOOGLE_REVIEW_URL: str = os.getenv(
+        "SHOP_GOOGLE_REVIEW_URL", "https://share.google/ZArIhhfwWM4NLIZCy"
+    )
 
     # WhatsApp Integration Settings
     WHATSAPP_MODE: str = os.getenv("WHATSAPP_MODE", "bridge")  # 'bridge' | 'click_to_chat' | 'cloud_api' | 'twilio'

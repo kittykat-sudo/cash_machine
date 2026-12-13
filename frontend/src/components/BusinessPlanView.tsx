@@ -49,16 +49,83 @@ export const BusinessPlanView: React.FC = () => {
   const [activePlanTab, setActivePlanTab] = useState<'funding' | 'agreements' | 'sensitivity'>('funding');
   const [useSecuredLoans, setUseSecuredLoans] = useState<boolean>(true);
   const [simulatedNetProfit, setSimulatedNetProfit] = useState<number>(150000);
+  const [silvaMonthlyPay, setSilvaMonthlyPay] = useState<number>(70000); // Min 70k, Max 100k
 
   // Secured Funding Constants
-  const SILVA_LOAN = 600000;
-  const SILVA_MONTHLY = 50000;
-  const CMM_LOAN = 400000;
-  const CMM_MONTHLY = 20000;
-  const SECURED_LOANS_MONTHLY = SILVA_MONTHLY + CMM_MONTHLY; // Rs. 70,000 / month
-  const INVESTOR_EQUITY = 1000000;
-  const FOUNDER_EQUITY = 700000; // 3 + 4 Lakhs
-  const TOTAL_CAPITAL_RAISED = SILVA_LOAN + CMM_LOAN + INVESTOR_EQUITY + FOUNDER_EQUITY; // 2,700,000 (27 Lakhs)
+  const SILVA_LOAN = 1000000; // 10 Lakhs (Rs. 70,000 min - Rs. 100,000 max / mo)
+  const SILVA_MIN_MONTHLY = 70000;
+  const SILVA_MAX_MONTHLY = 100000;
+  const CMM_LOAN = 500000; // 5 Lakhs
+  const CMM_MONTHLY = 20000; // 25 equal months
+  const TOTAL_LOANS = SILVA_LOAN + CMM_LOAN; // 1,500,000 (15 Lakhs)
+  const SECURED_LOANS_MONTHLY = silvaMonthlyPay + CMM_MONTHLY; // Rs. 90,000 - 120,000 / mo
+
+  const INVESTOR_EQUITY = 500000; // 5 Lakhs (S. D. M. Dissanayake)
+  const FOUNDER_CAPITAL = 366000; // Rs. 366,000
+  const CORE_CAPITAL_SUBTOTAL = SILVA_LOAN + CMM_LOAN + INVESTOR_EQUITY + FOUNDER_CAPITAL; // Rs. 2,366,000
+  const MASTER_FREIGHT_CAPITAL = 350000; // Master Freight Agency (separately Rs. 350,000)
+  const TOTAL_CAPITAL_RAISED = CORE_CAPITAL_SUBTOTAL + MASTER_FREIGHT_CAPITAL; // Rs. 2,716,000 (27.16 Lakhs)
+
+  // Profit sharing ratio from Month 7 onwards: 500,000 / 2,716,000 vs 2,216,000 / 2,716,000
+  const INVESTOR_SHARE_RATIO = INVESTOR_EQUITY / TOTAL_CAPITAL_RAISED; // ~18.41%
+  const OWNER_SHOP_SHARE_RATIO = (TOTAL_CAPITAL_RAISED - INVESTOR_EQUITY) / TOTAL_CAPITAL_RAISED; // ~81.59%
+  const INVESTOR_SHARE_PCT = INVESTOR_SHARE_RATIO * 100;
+  const OWNER_SHOP_SHARE_PCT = OWNER_SHOP_SHARE_RATIO * 100;
+
+  // Dynamic Debt Amortization Schedule up to full payoff (max 25 months for CMM 5L @ 20k)
+  const debtSchedule = useMemo(() => {
+    let remSilva = SILVA_LOAN;
+    let remCmm = CMM_LOAN;
+    let totalRepaid = 0;
+    const rows: {
+      monthNum: number;
+      monthLabel: string;
+      silvaPay: number;
+      cmmPay: number;
+      totalOutflow: number;
+      cumulativeRepaid: number;
+      remSilva: number;
+      remCmm: number;
+      remTotal: number;
+      note: string;
+    }[] = [];
+
+    for (let m = 1; m <= 30 && (remSilva > 0 || remCmm > 0); m++) {
+      const sPay = Math.min(silvaMonthlyPay, remSilva);
+      const cPay = Math.min(CMM_MONTHLY, remCmm);
+      const prevSilva = remSilva;
+      remSilva -= sPay;
+      remCmm -= cPay;
+      const outflow = sPay + cPay;
+      totalRepaid += outflow;
+      const remTotal = remSilva + remCmm;
+
+      let note = 'Loan paydown active';
+      if (m === 1) note = '6-month gestation & loan priority starts';
+      else if (m <= 5) note = '100% cash retained for loans & operations';
+      else if (m === 6) note = 'Gestation ends (loans prioritized Months 1–6)';
+      else if (m === 7) note = `🚀 Month 7+: Profit split ${INVESTOR_SHARE_PCT.toFixed(2)}% / ${OWNER_SHOP_SHARE_PCT.toFixed(2)}% starts`;
+      if (prevSilva > 0 && remSilva === 0 && remCmm > 0) {
+        note = `✨ Silva 10L 100% CLEARED! Only CMM (Rs. 20k/mo) remains`;
+      } else if (remTotal === 0) {
+        note = '🎉 ALL 15 LAKHS LOANS 100% DEBT-FREE!';
+      }
+
+      rows.push({
+        monthNum: m,
+        monthLabel: `Month ${m}`,
+        silvaPay: sPay,
+        cmmPay: cPay,
+        totalOutflow: outflow,
+        cumulativeRepaid: totalRepaid,
+        remSilva,
+        remCmm,
+        remTotal,
+        note,
+      });
+    }
+    return rows;
+  }, [silvaMonthlyPay, INVESTOR_SHARE_PCT, OWNER_SHOP_SHARE_PCT]);
 
   // -------------------------------------------------------------
   // 1. LOAN PARAMETERS (Starts EMPTY by default as requested)
@@ -243,7 +310,9 @@ export const BusinessPlanView: React.FC = () => {
 
   // Quick Action Handlers
   const handleLoadSampleExpenses = () => {
-    setManagerSalary('50000');
+    setManagerSalary('30000');
+    setManagerCommissionPct('15');
+    setCommissionType('profit');
     setElectricity('18000');
     setRepairs('8000');
     setMarketing('5000');
@@ -252,6 +321,7 @@ export const BusinessPlanView: React.FC = () => {
 
   const handleClearExpenses = () => {
     setManagerSalary('');
+    setManagerCommissionPct('0');
     setElectricity('');
     setRepairs('');
     setMarketing('');
@@ -384,7 +454,7 @@ export const BusinessPlanView: React.FC = () => {
           }`}
         >
           <Building2 className="w-4 h-4 text-emerald-600" />
-          <span>Secured Funding & Capital Structure (27 Lakhs)</span>
+          <span>Secured Funding & Capital Structure (27.16 Lakhs)</span>
         </button>
 
         <button
@@ -396,7 +466,7 @@ export const BusinessPlanView: React.FC = () => {
           }`}
         >
           <FileText className="w-4 h-4 text-blue-600" />
-          <span>Legal Agreements & Signatures (3 Contracts)</span>
+          <span>Legal Agreements & Signatures (4 Contracts)</span>
         </button>
 
         <button
@@ -431,7 +501,7 @@ export const BusinessPlanView: React.FC = () => {
                 Rs. {TOTAL_CAPITAL_RAISED.toLocaleString()}
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                27 Lakhs (10L Loans + 10L Investor + 7L Founder)
+                Rs. 2,366,000 Core + Rs. 350,000 Master Freight
               </div>
             </div>
 
@@ -447,7 +517,7 @@ export const BusinessPlanView: React.FC = () => {
                 Rs. {SECURED_LOANS_MONTHLY.toLocaleString()}
               </div>
               <div className="text-xs text-emerald-600 font-bold mt-1 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> 0% Interest (50k Silva + 20k CMM)
+                <CheckCircle2 className="w-3.5 h-3.5" /> 0% Int ({Math.round(silvaMonthlyPay / 1000)}k Silva + 20k CMM)
               </div>
             </div>
 
@@ -463,7 +533,7 @@ export const BusinessPlanView: React.FC = () => {
                 Rs. 0 Dividend
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                100% Profits Retained for Setup & Loans
+                Profits Retained to Pay Loan Amounts
               </div>
             </div>
 
@@ -476,23 +546,23 @@ export const BusinessPlanView: React.FC = () => {
                 </div>
               </div>
               <div className="text-xl font-black text-slate-900 font-mono">
-                10% / 17% / 73%
+                {INVESTOR_SHARE_PCT.toFixed(2)}% / {OWNER_SHOP_SHARE_PCT.toFixed(2)}%
               </div>
               <div className="text-xs text-slate-500 mt-1">
-                10% Investor • 17% Founder • 73% Shop
+                5L : 27.16L (500k ÷ 2,716k)
               </div>
             </div>
           </div>
 
-          {/* 4 Stakeholder Cards Grid */}
+          {/* 5 Stakeholder Cards Grid */}
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-black text-slate-900">
-                  Stakeholders & Capital Breakdown
+                  Stakeholders & Capital Breakdown (Rs. 2,366,000 + Rs. 350,000 = Rs. 2,716,000)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Complete structure of loan providers, silent equity investor, and founder equity.
+                  10L Silva Loan + 5L CMM Loan + 5L SDM Investor + 366k Founder (Rs. 2,366,000) + Rs. 350,000 Master Freight Agency.
                 </p>
               </div>
               <button
@@ -500,11 +570,11 @@ export const BusinessPlanView: React.FC = () => {
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold self-start sm:self-auto transition shadow-sm"
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>Sign All 3 Agreements</span>
+                <span>Sign All 4 Agreements</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
               {/* Stakeholder 1: M. A. N. A. Silva */}
               <div className="p-4 rounded-2xl border-2 border-blue-200 bg-blue-50/40 flex flex-col justify-between space-y-3 shadow-sm">
                 <div>
@@ -515,8 +585,8 @@ export const BusinessPlanView: React.FC = () => {
                     <span className="text-[11px] font-bold text-blue-900">Silva</span>
                   </div>
                   <h4 className="font-bold text-sm text-slate-900 mt-2">M. A. N. A. Silva</h4>
-                  <div className="text-2xl font-black font-mono text-blue-700 mt-1">
-                    Rs. 600,000
+                  <div className="text-xl font-black font-mono text-blue-700 mt-1">
+                    Rs. 1,000,000
                   </div>
                   <div className="text-xs text-slate-600 mt-2 space-y-1">
                     <div className="flex justify-between">
@@ -524,12 +594,16 @@ export const BusinessPlanView: React.FC = () => {
                       <span className="font-bold text-emerald-700">0.0% (Zero)</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Monthly Repayment:</span>
-                      <span className="font-bold font-mono">Rs. 50,000</span>
+                      <span className="text-slate-500">Min Monthly:</span>
+                      <span className="font-bold font-mono">Rs. 70,000</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Target Term:</span>
-                      <span className="font-semibold">6 Months (300k) / 12 mo</span>
+                      <span className="text-slate-500">Max Monthly:</span>
+                      <span className="font-bold font-mono">Rs. 100,000</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Payoff Term:</span>
+                      <span className="font-semibold">10–15 Months</span>
                     </div>
                   </div>
                 </div>
@@ -552,8 +626,8 @@ export const BusinessPlanView: React.FC = () => {
                     <span className="text-[11px] font-bold text-cyan-900">Dissanayake</span>
                   </div>
                   <h4 className="font-bold text-sm text-slate-900 mt-2">C. M. M. Dissanayake</h4>
-                  <div className="text-2xl font-black font-mono text-cyan-800 mt-1">
-                    Rs. 400,000
+                  <div className="text-xl font-black font-mono text-cyan-800 mt-1">
+                    Rs. 500,000
                   </div>
                   <div className="text-xs text-slate-600 mt-2 space-y-1">
                     <div className="flex justify-between">
@@ -566,7 +640,7 @@ export const BusinessPlanView: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">Installments:</span>
-                      <span className="font-semibold">20 Equal Months</span>
+                      <span className="font-semibold">25 Equal Months</span>
                     </div>
                   </div>
                 </div>
@@ -589,8 +663,8 @@ export const BusinessPlanView: React.FC = () => {
                     <span className="text-[11px] font-bold text-purple-900">Investor</span>
                   </div>
                   <h4 className="font-bold text-sm text-slate-900 mt-2">S. D. M. Dissanayake</h4>
-                  <div className="text-2xl font-black font-mono text-purple-700 mt-1">
-                    Rs. 1,000,000
+                  <div className="text-xl font-black font-mono text-purple-700 mt-1">
+                    Rs. 500,000
                   </div>
                   <div className="text-xs text-slate-600 mt-2 space-y-1">
                     <div className="flex justify-between">
@@ -599,11 +673,11 @@ export const BusinessPlanView: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">Moratorium:</span>
-                      <span className="font-bold text-amber-700">6 Months Grace</span>
+                      <span className="font-bold text-amber-700">6 Months (Loans 1st)</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Profit Share (Month 7+):</span>
-                      <span className="font-bold text-emerald-700">10% Net Profit</span>
+                      <span className="text-slate-500">Month 7+ Share:</span>
+                      <span className="font-bold text-emerald-700">{INVESTOR_SHARE_PCT.toFixed(2)}% (5L/27.16L)</span>
                     </div>
                   </div>
                 </div>
@@ -625,28 +699,54 @@ export const BusinessPlanView: React.FC = () => {
                     </span>
                     <span className="text-[11px] font-bold text-emerald-900">Owner</span>
                   </div>
-                  <h4 className="font-bold text-sm text-slate-900 mt-2">Founder (Self-Funded)</h4>
-                  <div className="text-2xl font-black font-mono text-emerald-700 mt-1">
-                    Rs. 700,000
+                  <h4 className="font-bold text-sm text-slate-900 mt-2">Founder Capital</h4>
+                  <div className="text-xl font-black font-mono text-emerald-700 mt-1">
+                    Rs. 366,000
                   </div>
                   <div className="text-xs text-slate-600 mt-2 space-y-1">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Contribution:</span>
-                      <span className="font-bold">3 + 4 Lakhs</span>
+                      <span className="text-slate-500">Core Subtotal:</span>
+                      <span className="font-bold font-mono">Rs. 2,366,000</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Founder Profit Draw:</span>
-                      <span className="font-bold text-emerald-700">17% Net Profit</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Retained Shop Reserve:</span>
-                      <span className="font-bold text-slate-800">73% Net Profit</span>
+                      <span className="text-slate-500">Direct Ratio:</span>
+                      <span className="font-bold text-emerald-700">13.48% of Total</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="p-2 bg-white/80 rounded-xl text-[11px] text-emerald-900 font-medium text-center border border-emerald-200">
                   Full Operational Control
+                </div>
+              </div>
+
+              {/* Stakeholder 5: Master Freight Agency (Separate Capital) */}
+              <div className="p-4 rounded-2xl border-2 border-amber-200 bg-amber-50/40 flex flex-col justify-between space-y-3 shadow-sm">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 bg-amber-600 text-white text-[10px] font-bold rounded-full uppercase">
+                      Separate Capital
+                    </span>
+                    <span className="text-[11px] font-bold text-amber-900">Freight</span>
+                  </div>
+                  <h4 className="font-bold text-sm text-slate-900 mt-2">Master Freight Agency</h4>
+                  <div className="text-xl font-black font-mono text-amber-800 mt-1">
+                    Rs. 350,000
+                  </div>
+                  <div className="text-xs text-slate-600 mt-2 space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Added Separately:</span>
+                      <span className="font-bold">+ Rs. 350,000</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Combined Total:</span>
+                      <span className="font-bold font-mono text-slate-900">Rs. 2,716,000</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-2 bg-white/80 rounded-xl text-[11px] text-amber-900 font-medium text-center border border-amber-200">
+                  Included in 81.59% Pool
                 </div>
               </div>
             </div>
@@ -661,29 +761,29 @@ export const BusinessPlanView: React.FC = () => {
                 </div>
                 <div>
                   <h4 className="font-black text-lg text-white">
-                    Zero-Interest Advantage: Over Rs. 440,000+ Saved
+                    Zero-Interest Advantage: 15 Lakhs Debt @ 0% Interest
                   </h4>
                   <p className="text-xs text-slate-300">
-                    By securing friendly interest-free accommodation instead of a 15.5% bank loan, every rupee paid goes 100% to principal debt reduction.
+                    By securing Rs. 1,500,000 in friendly interest-free loans (10L Silva + 5L CMM) instead of a 15.5% bank loan, every rupee paid goes 100% to principal debt reduction.
                   </p>
                 </div>
               </div>
               <span className="px-3 py-1 bg-emerald-500/30 text-emerald-300 border border-emerald-400/30 text-xs font-bold rounded-full self-start sm:self-auto">
-                100% Equity Retention
+                0% Interest Saved
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-white/10">
               <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                <span className="text-slate-400 block mb-1">Commercial Bank Loan (10 Lakhs @ 15.5%)</span>
+                <span className="text-slate-400 block mb-1">Commercial Bank Loan (15 Lakhs @ 15.5%)</span>
                 <span className="text-base font-bold font-mono text-rose-300">
-                  ~Rs. 257,000 – Rs. 440,000
+                  ~Rs. 255,000 – Rs. 660,000+
                 </span>
-                <span className="text-[10px] text-slate-400 block mt-0.5">Wasted purely on bank interest</span>
+                <span className="text-[10px] text-slate-400 block mt-0.5">Interest cost depending on 2–5 yr tenure</span>
               </div>
 
               <div className="bg-white/5 p-3 rounded-xl border border-white/10">
-                <span className="text-slate-400 block mb-1">Friendly 0% Loans (10 Lakhs Combined)</span>
+                <span className="text-slate-400 block mb-1">Friendly 0% Loans (15 Lakhs Combined)</span>
                 <span className="text-base font-bold font-mono text-emerald-400">
                   Rs. 0.00
                 </span>
@@ -691,11 +791,11 @@ export const BusinessPlanView: React.FC = () => {
               </div>
 
               <div className="bg-emerald-500/10 p-3 rounded-xl border border-emerald-500/30">
-                <span className="text-emerald-300 font-bold block mb-1">Net Cashflow In Your Pocket</span>
+                <span className="text-emerald-300 font-bold block mb-1">Net Cashflow Retained</span>
                 <span className="text-xl font-black font-mono text-emerald-300">
-                  +Rs. 440,000 Saved
+                  100% Principal Only
                 </span>
-                <span className="text-[10px] text-emerald-200 block mt-0.5">Strengthens working capital directly</span>
+                <span className="text-[10px] text-emerald-200 block mt-0.5">Silva cleared in 10–15 mo • CMM in 25 mo</span>
               </div>
             </div>
           </div>
@@ -706,10 +806,10 @@ export const BusinessPlanView: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <Percent className="w-5 h-5 text-purple-600" />
-                  <span>Month 7+ Profit Distribution Simulator</span>
+                  <span>Month 7+ Profit Distribution Simulator (500,000 ÷ 2,716,000)</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Test monthly dividend payouts after the 6-month gestation moratorium concludes.
+                  Profit divided in capital ratio (Rs. 2,366,000 + Rs. 350,000 = Rs. 2,716,000 total : Rs. 500,000 investor) after the 6-month loan priority moratorium.
                 </p>
               </div>
 
@@ -728,116 +828,133 @@ export const BusinessPlanView: React.FC = () => {
             <input
               type="range"
               min="50000"
-              max="400000"
+              max="500000"
               step="5000"
               value={simulatedNetProfit}
               onChange={(e) => setSimulatedNetProfit(parseFloat(e.target.value))}
               className="w-full accent-purple-600 cursor-pointer"
             />
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs pt-2">
-              {/* Investor Share (10%) */}
-              <div className="p-4 rounded-xl border-2 border-purple-200 bg-purple-50/60 space-y-1">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-2">
+              {/* Investor Share (500,000 / 2,716,000 = 18.41%) */}
+              <div className="p-4 rounded-xl border-2 border-purple-200 bg-purple-50/60 space-y-1.5">
                 <div className="flex justify-between items-center text-purple-900 font-bold">
-                  <span>S. D. M. Dissanayake (10%)</span>
-                  <span className="text-[10px] px-2 py-0.5 bg-purple-200 rounded-full">Silent Investor</span>
+                  <span>S. D. M. Dissanayake ({INVESTOR_SHARE_PCT.toFixed(2)}%)</span>
+                  <span className="text-[10px] px-2 py-0.5 bg-purple-200 rounded-full">
+                    500,000 / 2,716,000
+                  </span>
                 </div>
                 <div className="text-2xl font-black font-mono text-purple-800">
-                  Rs. {Math.round(simulatedNetProfit * 0.10).toLocaleString()}
+                  Rs. {Math.round(simulatedNetProfit * INVESTOR_SHARE_RATIO).toLocaleString()}
                 </div>
                 <div className="text-[11px] text-purple-700">
-                  Monthly cash dividend credited to investor
+                  Monthly silent investor dividend from Month 7 onwards (Rs. 0 during Months 1–6)
                 </div>
               </div>
 
-              {/* Founder Executive Draw (17%) */}
-              <div className="p-4 rounded-xl border-2 border-emerald-200 bg-emerald-50/60 space-y-1">
+              {/* Owner / Business & Master Freight Pool (2,216,000 / 2,716,000 = 81.59%) */}
+              <div className="p-4 rounded-xl border-2 border-emerald-200 bg-emerald-50/60 space-y-1.5">
                 <div className="flex justify-between items-center text-emerald-900 font-bold">
-                  <span>Managing Founder (17%)</span>
-                  <span className="text-[10px] px-2 py-0.5 bg-emerald-200 rounded-full">Executive Draw</span>
+                  <span>Owner / Chathura Printers & Capital Pool ({OWNER_SHOP_SHARE_PCT.toFixed(2)}%)</span>
+                  <span className="text-[10px] px-2 py-0.5 bg-emerald-200 rounded-full">
+                    2,216,000 / 2,716,000
+                  </span>
                 </div>
                 <div className="text-2xl font-black font-mono text-emerald-800">
-                  Rs. {Math.round(simulatedNetProfit * 0.17).toLocaleString()}
+                  Rs. {Math.round(simulatedNetProfit * OWNER_SHOP_SHARE_RATIO).toLocaleString()}
                 </div>
-                <div className="text-[11px] text-emerald-700">
-                  Personal monthly profit distribution to owner
-                </div>
-              </div>
-
-              {/* Retained in Shop Account (73%) */}
-              <div className="p-4 rounded-xl border-2 border-slate-300 bg-slate-50 space-y-1">
-                <div className="flex justify-between items-center text-slate-800 font-bold">
-                  <span>Chathura Printers Shop Reserve (73%)</span>
-                  <span className="text-[10px] px-2 py-0.5 bg-slate-200 rounded-full">Retained Reserve</span>
-                </div>
-                <div className="text-2xl font-black font-mono text-slate-900">
-                  Rs. {Math.round(simulatedNetProfit * 0.73).toLocaleString()}
-                </div>
-                <div className="text-[11px] text-slate-600">
-                  Covers machinery wear reserve, emergency paper stock & loan service
+                <div className="text-[11px] text-emerald-800">
+                  Includes Founder Rs. 366k ({((FOUNDER_CAPITAL / TOTAL_CAPITAL_RAISED) * 100).toFixed(2)}% = Rs.{' '}
+                  {Math.round(simulatedNetProfit * (FOUNDER_CAPITAL / TOTAL_CAPITAL_RAISED)).toLocaleString()}), Master Freight Rs. 350k ({((MASTER_FREIGHT_CAPITAL / TOTAL_CAPITAL_RAISED) * 100).toFixed(2)}% = Rs.{' '}
+                  {Math.round(simulatedNetProfit * (MASTER_FREIGHT_CAPITAL / TOTAL_CAPITAL_RAISED)).toLocaleString()}), &amp; Debt/Shop Base
                 </div>
               </div>
             </div>
           </div>
 
-          {/* 12-Month Debt Repayment Schedule Table */}
+          {/* Dynamic Debt Repayment Schedule Table with Silva 70k-100k Slider */}
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-            <div>
-              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                <CalendarCheck className="w-5 h-5 text-blue-600" />
-                <span>12-Month Debt Amortization & Milestone Timeline</span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                Tracking the combined Rs. 70,000 / month zero-interest principal paydown.
-              </p>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <CalendarCheck className="w-5 h-5 text-blue-600" />
+                  <span>Debt Amortization & Milestone Timeline (15 Lakhs Total Loans)</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Adjust M. A. N. A. Silva&apos;s monthly installment between Rs. 70,000 (min) and Rs. 100,000 (max) + C. M. M. Dissanayake Rs. 20,000/mo.
+                </p>
+              </div>
+
+              <div className="bg-blue-50/80 border border-blue-200 p-3 rounded-xl space-y-1.5 min-w-[280px]">
+                <div className="flex items-center justify-between text-xs font-bold text-blue-950">
+                  <span>Silva Monthly Payment:</span>
+                  <span className="font-mono text-blue-700 text-sm">
+                    Rs. {silvaMonthlyPay.toLocaleString()} / mo
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={SILVA_MIN_MONTHLY}
+                  max={SILVA_MAX_MONTHLY}
+                  step={5000}
+                  value={silvaMonthlyPay}
+                  onChange={(e) => setSilvaMonthlyPay(Number(e.target.value))}
+                  className="w-full accent-blue-600 cursor-pointer"
+                />
+                <div className="flex justify-between gap-1 text-[10px] font-bold">
+                  {[70000, 80000, 90000, 100000].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setSilvaMonthlyPay(val)}
+                      className={`px-2 py-0.5 rounded transition ${
+                        silvaMonthlyPay === val
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white text-blue-800 border border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      {val === 70000 ? '70k Min' : val === 100000 ? '100k Max' : `${val / 1000}k`}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[420px]">
               <table className="w-full text-left text-xs border-collapse">
-                <thead>
+                <thead className="sticky top-0 z-10">
                   <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                     <th className="py-2.5 px-3">Month</th>
-                    <th className="py-2.5 px-3">Silva Loan (Rs. 50k)</th>
-                    <th className="py-2.5 px-3">Dissanayake Loan (Rs. 20k)</th>
+                    <th className="py-2.5 px-3">Silva (10L @ 70k–100k)</th>
+                    <th className="py-2.5 px-3">CMM (5L @ 20k)</th>
                     <th className="py-2.5 px-3">Total Monthly Outflow</th>
-                    <th className="py-2.5 px-3">Total Debt Repaid</th>
-                    <th className="py-2.5 px-3">Remaining Principal</th>
+                    <th className="py-2.5 px-3">Cumulative Repaid</th>
+                    <th className="py-2.5 px-3">Remaining Debt</th>
                     <th className="py-2.5 px-3">Milestone / Phase</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono">
-                  {[
-                    { m: 'Month 1', s: 50000, d: 20000, repaid: 70000, rem: 930000, note: 'Gestation phase starts' },
-                    { m: 'Month 2', s: 50000, d: 20000, repaid: 140000, rem: 860000, note: 'Paper & stock roll-out' },
-                    { m: 'Month 3', s: 50000, d: 20000, repaid: 210000, rem: 790000, note: 'Commercial client ramp-up' },
-                    { m: 'Month 4', s: 50000, d: 20000, repaid: 280000, rem: 720000, note: 'Consistent counter cash flow' },
-                    { m: 'Month 5', s: 50000, d: 20000, repaid: 350000, rem: 650000, note: 'Pre-milestone review' },
-                    { m: 'Month 6', s: 50000, d: 20000, repaid: 420000, rem: 580000, note: '🎉 Silva 300k paid! Gestation ends' },
-                    { m: 'Month 7', s: 50000, d: 20000, repaid: 490000, rem: 510000, note: '🚀 Investor 10% profit sharing begins' },
-                    { m: 'Month 8', s: 50000, d: 20000, repaid: 560000, rem: 440000, note: 'Profit sharing active' },
-                    { m: 'Month 9', s: 50000, d: 20000, repaid: 630000, rem: 370000, note: 'Stable expansion' },
-                    { m: 'Month 10', s: 50000, d: 20000, repaid: 700000, rem: 300000, note: '70% total debt cleared' },
-                    { m: 'Month 11', s: 50000, d: 20000, repaid: 770000, rem: 230000, note: 'Near full settlement' },
-                    { m: 'Month 12', s: 50000, d: 20000, repaid: 840000, rem: 160000, note: '✨ Silva 600k 100% CLEARED! Only CMM left' },
-                  ].map((row, idx) => (
+                  {debtSchedule.map((row) => (
                     <tr
-                      key={row.m}
+                      key={row.monthLabel}
                       className={
-                        idx === 5
+                        row.monthNum === 6
                           ? 'bg-amber-50/70 font-semibold'
-                          : idx === 6
+                          : row.monthNum === 7
                           ? 'bg-purple-50/70 font-semibold'
-                          : idx === 11
-                          ? 'bg-emerald-50/70 font-semibold'
+                          : row.remSilva === 0 && row.silvaPay > 0
+                          ? 'bg-blue-50/70 font-semibold'
+                          : row.remTotal === 0
+                          ? 'bg-emerald-50/80 font-bold'
                           : 'hover:bg-slate-50'
                       }
                     >
-                      <td className="py-2 px-3 font-sans font-bold text-slate-800">{row.m}</td>
-                      <td className="py-2 px-3 text-blue-700">Rs. {row.s.toLocaleString()}</td>
-                      <td className="py-2 px-3 text-cyan-700">Rs. {row.d.toLocaleString()}</td>
-                      <td className="py-2 px-3 font-bold text-slate-900">Rs. {(row.s + row.d).toLocaleString()}</td>
-                      <td className="py-2 px-3 text-emerald-700">Rs. {row.repaid.toLocaleString()}</td>
-                      <td className="py-2 px-3 font-bold text-slate-700">Rs. {row.rem.toLocaleString()}</td>
+                      <td className="py-2 px-3 font-sans font-bold text-slate-800">{row.monthLabel}</td>
+                      <td className="py-2 px-3 text-blue-700">Rs. {row.silvaPay.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-cyan-700">Rs. {row.cmmPay.toLocaleString()}</td>
+                      <td className="py-2 px-3 font-bold text-slate-900">Rs. {row.totalOutflow.toLocaleString()}</td>
+                      <td className="py-2 px-3 text-emerald-700">Rs. {row.cumulativeRepaid.toLocaleString()}</td>
+                      <td className="py-2 px-3 font-bold text-slate-700">Rs. {row.remTotal.toLocaleString()}</td>
                       <td className="py-2 px-3 font-sans text-[11px] text-slate-600 font-medium">{row.note}</td>
                     </tr>
                   ))}
@@ -1089,12 +1206,12 @@ export const BusinessPlanView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               onClick={handleLoadSampleExpenses}
               className="text-xs px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold rounded-lg border border-rose-200 transition"
             >
-              Load Sample (92.5k)
+              Load Sample (T. C. M. 30k + 15%)
             </button>
             <button
               onClick={handleClearExpenses}
@@ -1110,7 +1227,7 @@ export const BusinessPlanView: React.FC = () => {
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Manager Basic Salary</span>
+                  <span>Manager Basic (T. C. M. Dissanayake)</span>
                 </label>
                 {salaryNum > 0 && (
                   <span className="text-[10px] text-emerald-700 font-semibold">
@@ -1123,12 +1240,24 @@ export const BusinessPlanView: React.FC = () => {
                 <input
                   type="number"
                   step="any"
-                  placeholder="e.g. 50000"
+                  placeholder="e.g. 30000"
                   value={managerSalary}
                   onChange={(e) => setManagerSalary(e.target.value)}
                   className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-rose-500"
                 />
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setManagerSalary('30000');
+                  setManagerCommissionPct('15');
+                  setCommissionType('profit');
+                }}
+                className="w-full py-1 px-2 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-bold text-amber-900 transition text-center"
+              >
+                Apply Contract Terms: Rs. 30,000 + 15% Profit
+              </button>
 
               {/* Differentiation / Commission Slider */}
               <div className="pt-2 border-t border-slate-200/60 text-xs">
@@ -1270,7 +1399,9 @@ export const BusinessPlanView: React.FC = () => {
               <div>
                 <h3 className="font-bold text-base text-slate-900">Monthly Debt Service</h3>
                 <p className="text-xs text-slate-500">
-                  {useSecuredLoans ? 'Active 0% Loans (Rs. 70,000/mo)' : 'Bank Loan Simulator'}
+                  {useSecuredLoans
+                    ? `Active 0% Loans (Rs. ${SECURED_LOANS_MONTHLY.toLocaleString()}/mo)`
+                    : 'Bank Loan Simulator'}
                 </p>
               </div>
             </div>
@@ -1283,7 +1414,7 @@ export const BusinessPlanView: React.FC = () => {
                   useSecuredLoans ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                0% Loans (70k)
+                0% Loans ({Math.round(SECURED_LOANS_MONTHLY / 1000)}k)
               </button>
               <button
                 onClick={() => setUseSecuredLoans(false)}
@@ -1298,18 +1429,33 @@ export const BusinessPlanView: React.FC = () => {
 
           {useSecuredLoans ? (
             <div className="space-y-3">
-              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2 text-xs">
+              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2.5 text-xs">
                 <div className="flex justify-between items-center text-emerald-950 font-bold">
                   <span>Secured Friendly Loans (0% Interest):</span>
-                  <span className="font-mono text-base text-emerald-700">Rs. 70,000 / mo</span>
+                  <span className="font-mono text-base text-emerald-700">
+                    Rs. {SECURED_LOANS_MONTHLY.toLocaleString()} / mo
+                  </span>
                 </div>
-                <div className="text-[11px] text-emerald-800 space-y-1 pt-1 border-t border-emerald-200/60">
+                <div className="text-[11px] text-emerald-800 space-y-1.5 pt-1 border-t border-emerald-200/60">
                   <div className="flex justify-between">
-                    <span>• M. A. N. A. Silva (Rs. 600k @ 0%):</span>
-                    <span className="font-mono font-bold">Rs. 50,000 / mo</span>
+                    <span>• M. A. N. A. Silva (Rs. 1,000k @ 0%):</span>
+                    <span className="font-mono font-bold">Rs. {silvaMonthlyPay.toLocaleString()} / mo</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>• C. M. M. Dissanayake (Rs. 400k @ 0%):</span>
+                  <input
+                    type="range"
+                    min={SILVA_MIN_MONTHLY}
+                    max={SILVA_MAX_MONTHLY}
+                    step={5000}
+                    value={silvaMonthlyPay}
+                    onChange={(e) => setSilvaMonthlyPay(Number(e.target.value))}
+                    className="w-full accent-emerald-600 cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-emerald-700">
+                    <span>Min: Rs. 70,000</span>
+                    <span>Max: Rs. 100,000</span>
+                  </div>
+                  <div className="flex justify-between pt-1">
+                    <span>• C. M. M. Dissanayake (Rs. 500k @ 0%):</span>
                     <span className="font-mono font-bold">Rs. 20,000 / mo</span>
                   </div>
                 </div>

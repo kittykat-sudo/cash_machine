@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Navbar } from '../components/Navbar';
+import { Navbar, AppTab } from '../components/Navbar';
 import { RegisterView } from '../components/RegisterView';
 import { OrdersView } from '../components/OrdersView';
+import { WhatsAppCampaignsView } from '../components/WhatsAppCampaignsView';
 import { RevenueView } from '../components/RevenueView';
 import { CashbookView } from '../components/CashbookView';
 import { ExpensesView } from '../components/ExpensesView';
@@ -15,9 +16,7 @@ import { WhatsAppConnectModal } from '../components/WhatsAppConnectModal';
 import { fetchCashBalance, fetchWhatsAppStatus } from '../services/api';
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<
-    'register' | 'orders' | 'revenue' | 'cashbook' | 'expenses' | 'reports' | 'items' | 'businessPlan'
-  >('register');
+  const [activeTab, setActiveTab] = useState<AppTab>('register');
   const [cashBalance, setCashBalance] = useState<number>(0);
   const [hasOpeningFloat, setHasOpeningFloat] = useState<boolean>(true);
   const [showFloatModal, setShowFloatModal] = useState<boolean>(false);
@@ -56,7 +55,7 @@ export default function Home() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-100">
+    <div className="flex flex-col md:flex-row min-h-screen bg-slate-100">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -68,15 +67,22 @@ export default function Home() {
         isWhatsAppConnected={isWhatsAppConnected}
       />
 
-      <main className="flex-1 overflow-auto">
+      <main className="flex-1 min-w-0 overflow-x-hidden">
         {activeTab === 'register' && (
           <RegisterView onSaleCompleted={() => updateBalance(false)} />
         )}
         {activeTab === 'orders' && (
-          <OrdersView onNavigate={(tab) => setActiveTab(tab)} />
+          <OrdersView
+            onNavigate={(tab) => setActiveTab(tab)}
+            onBalanceUpdated={() => updateBalance(false)}
+          />
         )}
+        {activeTab === 'whatsappStudio' && <WhatsAppCampaignsView />}
         {activeTab === 'revenue' && (
-          <RevenueView onNavigate={(tab) => setActiveTab(tab)} />
+          <RevenueView
+            onNavigate={(tab) => setActiveTab(tab)}
+            onBalanceUpdated={() => updateBalance(false)}
+          />
         )}
         {activeTab === 'cashbook' && (
           <CashbookView onBalanceUpdated={() => updateBalance(false)} />
@@ -85,7 +91,10 @@ export default function Home() {
           <ExpensesView onExpenseAdded={() => updateBalance(false)} />
         )}
         {activeTab === 'reports' && (
-          <ReportsView onNavigate={(tab) => setActiveTab(tab)} />
+          <ReportsView
+            onNavigate={(tab) => setActiveTab(tab)}
+            onBalanceUpdated={() => updateBalance(false)}
+          />
         )}
         {activeTab === 'items' && <ItemsView />}
         {activeTab === 'businessPlan' && <BusinessPlanView />}

@@ -22,11 +22,13 @@ import {
 
 interface ReportsViewProps {
   onNavigate?: (tab: 'register' | 'orders' | 'revenue' | 'cashbook' | 'expenses' | 'reports' | 'items' | 'businessPlan') => void;
+  onBalanceUpdated?: () => void;
   initialSubTab?: 'summary' | 'revenue';
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   onNavigate,
+  onBalanceUpdated,
   initialSubTab = 'summary',
 }) => {
   const [subTab, setSubTab] = useState<'summary' | 'revenue'>(initialSubTab);
@@ -171,6 +173,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           initialDate={selectedDate}
           initialMonth={selectedMonth}
           onNavigate={onNavigate}
+          onBalanceUpdated={onBalanceUpdated}
         />
       ) : loading ? (
         <div className="p-12 text-center text-slate-400 font-medium">Loading report metrics...</div>
@@ -199,6 +202,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   Breakdown &rarr;
                 </span>
               </div>
+              {Number(dailyData.total_balance_due || 0) > 0 && (
+                <div className="mt-2 pt-2 border-t border-slate-100 flex justify-between text-[11px] font-bold text-amber-700">
+                  <span>Unpaid Balance Today:</span>
+                  <span className="font-mono">Rs. {Number(dailyData.total_balance_due).toFixed(2)}</span>
+                </div>
+              )}
             </div>
 
             {/* Total Expenses */}
@@ -284,6 +293,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     Rs. {Number(dailyData.bank_sales).toFixed(2)}
                   </span>
                 </div>
+                <div className="flex justify-between items-center p-3 bg-emerald-50/80 rounded-xl border border-emerald-200">
+                  <span className="text-xs font-bold uppercase text-emerald-800">Collected Today</span>
+                  <span className="font-mono font-black text-emerald-800">
+                    Rs. {Number(dailyData.total_collected ?? (Number(dailyData.cash_sales) + Number(dailyData.card_sales) + Number(dailyData.bank_sales))).toFixed(2)}
+                  </span>
+                </div>
+                {Number(dailyData.pending_receivables || 0) > 0 && (
+                  <div
+                    onClick={() => onNavigate?.('orders')}
+                    className="flex justify-between items-center p-3 bg-amber-50 rounded-xl border border-amber-200 cursor-pointer hover:bg-amber-100/70 transition"
+                    title="Click to view orders with pending customer balances"
+                  >
+                    <span className="text-xs font-bold text-amber-900">All Pending Balances</span>
+                    <span className="font-mono font-black text-amber-800">
+                      Rs. {Number(dailyData.pending_receivables).toFixed(2)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -425,7 +452,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     Loan Installment & Month-End Break-Even Progress
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Target: Rs. 400,000 / month to cover Rs. 92,500 fixed overhead + Rs. 67,350 bank loan installment
+                    Target: Rs. 456,250 / month to cover Rs. 92,500 fixed overhead + Rs. 90,000 min 0% loan installment (70k Silva + 20k CMM)
                   </p>
                 </div>
               </div>
@@ -433,7 +460,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-slate-600">Break-Even Progress:</span>
                 <span className="font-mono font-bold text-sm text-slate-900">
-                  {Math.round((Number(monthlyData.total_sales) / 400000) * 100)}%
+                  {Math.round((Number(monthlyData.total_sales) / 456250) * 100)}%
                 </span>
               </div>
             </div>
@@ -442,12 +469,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
               <div
                 className={`h-full transition-all duration-500 rounded-full ${
-                  Number(monthlyData.total_sales) >= 400000
+                  Number(monthlyData.total_sales) >= 456250
                     ? 'bg-emerald-500'
                     : 'bg-blue-600'
                 }`}
                 style={{
-                  width: `${Math.min(100, Math.max(0, (Number(monthlyData.total_sales) / 400000) * 100))}%`,
+                  width: `${Math.min(100, Math.max(0, (Number(monthlyData.total_sales) / 456250) * 100))}%`,
                 }}
               />
             </div>
@@ -460,28 +487,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                <span className="text-slate-500 block">Loan Installment</span>
-                <span className="font-mono font-bold text-blue-700 text-sm">Rs. 67,350.00</span>
-                <span className="text-[10px] text-slate-400 block">5-yr 15.5% fixed loan</span>
+                <span className="text-slate-500 block">Min 0% Loan Installment</span>
+                <span className="font-mono font-bold text-blue-700 text-sm">Rs. 90,000.00</span>
+                <span className="text-[10px] text-slate-400 block">70k Silva (min) + 20k CMM</span>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
                 <span className="text-slate-500 block">Break-Even Target</span>
-                <span className="font-mono font-bold text-amber-700 text-sm">Rs. 400,000.00</span>
-                <span className="text-[10px] text-slate-400 block">~Rs. 15,385 / day</span>
+                <span className="font-mono font-bold text-amber-700 text-sm">Rs. 456,250.00</span>
+                <span className="text-[10px] text-slate-400 block">~Rs. 17,548 / day</span>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
                 <span className="text-slate-500 block">Projected Month-End Reinvestment</span>
                 <span
                   className={`font-mono font-black text-sm ${
-                    Number(monthlyData.total_sales) * 0.4 - 92500 - 67350 >= 0
+                    Number(monthlyData.total_sales) * 0.4 - 92500 - 90000 >= 0
                       ? 'text-emerald-700'
                       : 'text-rose-600'
                   }`}
                 >
-                  {Number(monthlyData.total_sales) * 0.4 - 92500 - 67350 >= 0 ? '+' : ''}
-                  Rs. {(Number(monthlyData.total_sales) * 0.4 - 92500 - 67350).toLocaleString('en-LK', {
+                  {Number(monthlyData.total_sales) * 0.4 - 92500 - 90000 >= 0 ? '+' : ''}
+                  Rs. {(Number(monthlyData.total_sales) * 0.4 - 92500 - 90000).toLocaleString('en-LK', {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   })}

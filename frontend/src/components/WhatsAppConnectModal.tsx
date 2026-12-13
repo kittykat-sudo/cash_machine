@@ -33,7 +33,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [status, setStatus] = useState<any>(null);
   const [pairingMode, setPairingMode] = useState<'qr' | 'code'>('qr');
-  const [pairingPhone, setPairingPhone] = useState<string>('0720129297');
+  const [pairingPhone, setPairingPhone] = useState<string>('0718865022');
   const [pairingCode, setPairingCode] = useState<string | null>(null);
   const [requestingCode, setRequestingCode] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -71,7 +71,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
   if (!isOpen) return null;
 
   const isConnected = !!status?.connected;
-  const connectedNumber = status?.phone || '0720129297';
+  const connectedNumber = status?.phone || '0718865022';
   const qrImage = status?.qr;
 
   const handleRequestPairingCode = async () => {
@@ -92,7 +92,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
   };
 
   const handleLogout = async () => {
-    if (!confirm('Are you sure you want to disconnect WhatsApp (0720129297)?')) return;
+    if (!confirm('Are you sure you want to disconnect WhatsApp (0718865022)?')) return;
     try {
       setLoggingOut(true);
       await logoutWhatsApp();
@@ -121,7 +121,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
                 Connect Shop WhatsApp
               </h3>
               <p className="text-xs text-emerald-100 font-medium">
-                Automatic messaging via 0720129297
+                Automatic messaging via 0718865022
               </p>
             </div>
           </div>
@@ -173,7 +173,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
                 <div>
                   <span className="font-bold">Link your WhatsApp once:</span>
                   <div className="text-[11px] text-amber-800 mt-0.5">
-                    Link <strong>0720129297</strong> using WhatsApp Linked Devices. Messages will send automatically in background without opening any browser tabs.
+                    Link <strong>0718865022</strong> using WhatsApp Linked Devices. Messages will send automatically in background without opening any browser tabs.
                   </div>
                 </div>
               </div>
@@ -230,7 +230,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
                       <span>How to link:</span>
                     </div>
                     <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
-                      <li>Open WhatsApp on phone <strong>0720129297</strong></li>
+                      <li>Open WhatsApp on phone <strong>0718865022</strong></li>
                       <li>Tap <strong>Settings</strong> (or 3 dots) &rarr; <strong>Linked Devices</strong></li>
                       <li>Tap <strong>Link a Device</strong> and point your camera here</li>
                     </ol>
@@ -250,7 +250,7 @@ export const WhatsAppConnectModal: React.FC<WhatsAppConnectModalProps> = ({
                         type="tel"
                         value={pairingPhone}
                         onChange={(e) => setPairingPhone(e.target.value)}
-                        placeholder="0720129297"
+                        placeholder="0718865022"
                         className="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                       <button

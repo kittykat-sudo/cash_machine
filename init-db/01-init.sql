@@ -20,10 +20,27 @@ CREATE TABLE IF NOT EXISTS items (
   is_active BOOLEAN DEFAULT true
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+  id SERIAL PRIMARY KEY,
+  name TEXT,
+  phone TEXT,
+  normalized_phone TEXT,
+  notes TEXT,
+  visit_count INTEGER NOT NULL DEFAULT 1,
+  last_visit_at TIMESTAMPTZ DEFAULT now(),
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_customers_name_lower ON customers (LOWER(name));
+CREATE INDEX IF NOT EXISTS idx_customers_normalized_phone ON customers (normalized_phone);
+CREATE INDEX IF NOT EXISTS idx_customers_last_visit ON customers (last_visit_at DESC, visit_count DESC);
+
 CREATE TABLE IF NOT EXISTS sales (
   id SERIAL PRIMARY KEY,
   bill_number TEXT UNIQUE NOT NULL,
   cashier_id INTEGER REFERENCES users(id),
+  customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
   customer_name TEXT,
   customer_phone TEXT,                    -- WhatsApp / Mobile number
   order_status TEXT NOT NULL DEFAULT 'completed', -- 'pending' | 'in_progress' | 'ready' | 'completed' | 'cancelled'
@@ -32,8 +49,14 @@ CREATE TABLE IF NOT EXISTS sales (
   discount NUMERIC(12,2) NOT NULL DEFAULT 0,
   tax_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
   total NUMERIC(12,2) NOT NULL,
+  advance_paid NUMERIC(12,2) NOT NULL DEFAULT 0,
+  paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  balance_due NUMERIC(12,2) NOT NULL DEFAULT 0,
+  tendered_amount NUMERIC(12,2),
+  change_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
   payment_method TEXT NOT NULL DEFAULT 'cash',  -- 'cash' | 'card' | 'bank'
-  created_at TIMESTAMPTZ DEFAULT now()
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS sale_items (
@@ -44,6 +67,16 @@ CREATE TABLE IF NOT EXISTS sale_items (
   quantity NUMERIC(10,2) NOT NULL,
   unit_price NUMERIC(12,2) NOT NULL,
   line_total NUMERIC(12,2) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sale_payments (
+  id SERIAL PRIMARY KEY,
+  sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  amount NUMERIC(12,2) NOT NULL,
+  payment_method TEXT NOT NULL DEFAULT 'cash',
+  payment_type TEXT NOT NULL DEFAULT 'full', -- 'full' | 'advance' | 'balance' | 'adjustment'
+  note TEXT,
+  created_at TIMESTAMPTZ DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS expenses (

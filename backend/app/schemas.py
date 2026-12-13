@@ -30,6 +30,41 @@ class ItemResponse(ItemBase):
         from_attributes = True
 
 
+# --- Customer Schemas ---
+class CustomerBase(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    notes: Optional[str] = None
+
+class CustomerCreate(CustomerBase):
+    pass
+
+class CustomerUpdate(CustomerBase):
+    pass
+
+class CustomerResponse(BaseModel):
+    id: int
+    name: Optional[str] = None
+    phone: Optional[str] = None
+    notes: Optional[str] = None
+    visit_count: int = 0
+    last_visit_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+class PaginatedCustomersResponse(BaseModel):
+    items: List[CustomerResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_prev: bool
+
+
 # --- Sale Schemas ---
 class SaleItemCreate(BaseModel):
     item_id: Optional[int] = None
@@ -49,6 +84,24 @@ class SaleItemResponse(BaseModel):
     class Config:
         from_attributes = True
 
+class SalePaymentResponse(BaseModel):
+    id: int
+    sale_id: int
+    amount: Decimal
+    payment_method: str
+    payment_type: str
+    note: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class SalePaymentCreate(BaseModel):
+    amount: Decimal = Field(gt=0)
+    payment_method: str = "cash"  # 'cash' | 'card' | 'bank'
+    note: Optional[str] = None
+    mark_completed: bool = False
+
 class SaleCreate(BaseModel):
     cashier_id: Optional[int] = None
     customer_name: Optional[str] = None
@@ -56,8 +109,11 @@ class SaleCreate(BaseModel):
     order_status: Optional[str] = "completed"
     notes: Optional[str] = None
     items: List[SaleItemCreate]
-    discount: Decimal = Decimal("0.00")
-    tax_amount: Decimal = Decimal("0.00")
+    discount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    tax_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    advance_paid: Decimal = Field(default=Decimal("0.00"), ge=0)
+    paid_amount: Optional[Decimal] = Field(default=None, ge=0)
+    tendered_amount: Optional[Decimal] = Field(default=None, ge=0)
     payment_method: str = "cash"  # 'cash' | 'card' | 'bank'
 
 class SaleUpdate(BaseModel):
@@ -66,10 +122,25 @@ class SaleUpdate(BaseModel):
     order_status: Optional[str] = None
     notes: Optional[str] = None
 
+class SaleFullUpdate(BaseModel):
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    order_status: Optional[str] = None
+    notes: Optional[str] = None
+    items: List[SaleItemCreate]
+    discount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    tax_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    payment_method: str = "cash"
+    paid_amount: Optional[Decimal] = Field(default=None, ge=0)
+    advance_paid: Optional[Decimal] = Field(default=None, ge=0)
+    tendered_amount: Optional[Decimal] = Field(default=None, ge=0)
+    edit_reason: Optional[str] = None
+
 class SaleResponse(BaseModel):
     id: int
     bill_number: str
     cashier_id: Optional[int]
+    customer_id: Optional[int] = None
     customer_name: Optional[str] = None
     customer_phone: Optional[str] = None
     order_status: str = "completed"
@@ -78,9 +149,16 @@ class SaleResponse(BaseModel):
     discount: Decimal
     tax_amount: Decimal
     total: Decimal
+    advance_paid: Decimal = Decimal("0.00")
+    paid_amount: Decimal = Decimal("0.00")
+    balance_due: Decimal = Decimal("0.00")
+    tendered_amount: Optional[Decimal] = None
+    change_amount: Decimal = Decimal("0.00")
     payment_method: str
     created_at: datetime
+    updated_at: Optional[datetime] = None
     items: List[SaleItemResponse]
+    payments: List[SalePaymentResponse] = []
 
     class Config:
         from_attributes = True
@@ -173,6 +251,9 @@ class DailyReportResponse(BaseModel):
     cash_sales: Decimal
     card_sales: Decimal
     bank_sales: Decimal
+    total_collected: Decimal = Decimal("0.00")
+    total_balance_due: Decimal = Decimal("0.00")
+    pending_receivables: Decimal = Decimal("0.00")
     total_expenses: Decimal
     expenses_count: int
     net_profit: Decimal

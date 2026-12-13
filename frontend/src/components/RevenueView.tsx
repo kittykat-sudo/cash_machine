@@ -5,28 +5,28 @@ import { Sale } from '../types';
 import { fetchSales } from '../services/api';
 import { formatDisplayPhone } from '../services/whatsapp';
 import { WhatsAppActionModal } from './WhatsAppActionModal';
+import { EditBillModal } from './EditBillModal';
+import { CollectPaymentModal } from './CollectPaymentModal';
+import { ReceiptModal } from './ReceiptModal';
 import {
   Search,
-  Filter,
   RefreshCw,
   TrendingUp,
   Receipt,
   Tag,
-  CreditCard,
-  Banknote,
-  Building2,
-  Calendar,
   X,
   FileSpreadsheet,
   ChevronDown,
   ChevronUp,
-  Layers,
   ArrowRight,
-  Phone,
+  Edit3,
+  Wallet,
+  Printer,
 } from 'lucide-react';
 
 interface RevenueViewProps {
   onNavigate?: (tab: 'register' | 'orders' | 'revenue' | 'cashbook' | 'expenses' | 'reports' | 'items' | 'businessPlan') => void;
+  onBalanceUpdated?: () => void;
   initialMode?: 'daily' | 'monthly';
   initialDate?: string;
   initialMonth?: string;
@@ -49,6 +49,7 @@ interface FlattenedSaleItem {
 
 export const RevenueView: React.FC<RevenueViewProps> = ({
   onNavigate,
+  onBalanceUpdated,
   initialMode = 'monthly',
   initialDate,
   initialMonth,
@@ -72,6 +73,9 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
   const [viewMode, setViewMode] = useState<'itemized' | 'bills'>('itemized');
   const [expandedBills, setExpandedBills] = useState<Record<string, boolean>>({});
   const [selectedSaleForWhatsApp, setSelectedSaleForWhatsApp] = useState<Sale | null>(null);
+  const [selectedSaleForEdit, setSelectedSaleForEdit] = useState<Sale | null>(null);
+  const [selectedSaleForCollect, setSelectedSaleForCollect] = useState<Sale | null>(null);
+  const [selectedSaleForReceipt, setSelectedSaleForReceipt] = useState<Sale | null>(null);
 
   useEffect(() => {
     loadSales();
@@ -90,6 +94,11 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     }
   };
 
+  const syncUpdatedSale = (updated: Sale) => {
+    setSales((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    onBalanceUpdated?.();
+  };
+
   const categories = [
     { id: 'all', label: 'All Categories' },
     { id: 'printing', label: 'Printing' },
@@ -100,10 +109,11 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     { id: 'other', label: 'Other / Custom' },
   ];
 
-  // Flatten sales into individual item rows for line-by-line revenue analysis
+  // Flatten non-cancelled sales into individual item rows for line-by-line revenue analysis
   const allFlattenedItems: FlattenedSaleItem[] = useMemo(() => {
     const list: FlattenedSaleItem[] = [];
     sales.forEach((s) => {
+      if (s.order_status === 'cancelled') return;
       (s.items || []).forEach((item) => {
         list.push({
           id: item.id,
@@ -159,9 +169,12 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return sales.filter((s) => matchingBillNumbers.has(s.bill_number));
   }, [sales, filteredItems, searchQuery, selectedCategory, selectedPaymentMethod]);
 
-  // Aggregate stats
+  // Aggregate stats (exclude cancelled)
   const totalPeriodRevenue = useMemo(() => {
-    return sales.reduce((acc, s) => acc + (Number(s.total) || 0), 0);
+    return sales.reduce(
+      (acc, s) => acc + (s.order_status === 'cancelled' ? 0 : Number(s.total) || 0),
+      0
+    );
   }, [sales]);
 
   const filteredRevenue = useMemo(() => {
@@ -531,9 +544,18 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                       {formatDateTime(item.createdAt)}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span className="font-mono text-xs font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
-                        {highlightMatch(item.billNumber, searchQuery)}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const found = sales.find((s) => s.id === item.saleId);
+                          if (found) setSelectedSaleForEdit(found);
+                        }}
+                        title="Click to edit this bill"
+                        className="inline-flex items-center gap-1 font-mono text-xs font-bold text-slate-800 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300 px-2 py-0.5 rounded-md border border-slate-200 transition"
+                      >
+                        <span>{highlightMatch(item.billNumber, searchQuery)}</span>
+                        <Edit3 className="w-3 h-3 text-slate-400" />
+                      </button>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                       {item.customerName ? (
@@ -595,10 +617,19 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
 
           {filteredSales.map((sale) => {
             const isExpanded = expandedBills[sale.bill_number] !== false; // default expanded
+            const balDue = Number(sale.balance_due || 0);
+            const paidAmt =
+              sale.paid_amount !== undefined && sale.paid_amount !== null
+                ? Number(sale.paid_amount)
+                : Number(sale.total);
+            const isCancelled = sale.order_status === 'cancelled';
+
             return (
               <div
                 key={sale.id}
-                className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden"
+                className={`bg-white rounded-2xl shadow-sm border overflow-hidden ${
+                  isCancelled ? 'border-rose-200 opacity-80' : 'border-slate-200'
+                }`}
               >
                 {/* Bill Header */}
                 <div
@@ -610,7 +641,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                       <Receipt className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-sm text-slate-900">
                           {highlightMatch(sale.bill_number, searchQuery)}
                         </span>
@@ -625,6 +656,21 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                         >
                           {sale.payment_method}
                         </span>
+                        {isCancelled && (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                            Cancelled
+                          </span>
+                        )}
+                        {!isCancelled && balDue > 0 && (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                            Bal Due: Rs. {balDue.toFixed(2)}
+                          </span>
+                        )}
+                        {!isCancelled && balDue === 0 && Number(sale.advance_paid || 0) > 0 && (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            Adv Settled
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         {formatDateTime(sale.created_at)}
@@ -647,14 +693,55 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!isCancelled && balDue > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedSaleForCollect(sale);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition shadow-sm"
+                        title="Collect remaining balance payment"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        <span>Collect</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedSaleForEdit(sale);
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition shadow-sm"
+                      title="Edit bill items, prices, or payments"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedSaleForReceipt(sale);
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold transition shadow-sm"
+                      title="Print or view receipt"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Bill</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedSaleForWhatsApp(sale);
                       }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition shadow-sm"
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition shadow-sm"
                       title="Send WhatsApp Receipt or Progress"
                     >
                       <svg className="w-3.5 h-3.5 fill-emerald-600" viewBox="0 0 24 24">
@@ -663,7 +750,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                       <span>WhatsApp</span>
                     </button>
 
-                    <div className="text-right">
+                    <div className="text-right pl-1">
                       <span className="text-[10px] uppercase font-bold text-slate-400 block">Bill Total</span>
                       <span className="font-mono font-black text-base text-emerald-700">
                         Rs. {Number(sale.total).toFixed(2)}
@@ -677,7 +764,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
 
                 {/* Items in this bill */}
                 {isExpanded && (
-                  <div className="p-4 overflow-x-auto">
+                  <div className="p-4 overflow-x-auto space-y-3">
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="text-slate-400 uppercase font-semibold border-b border-slate-100 pb-2">
@@ -714,6 +801,31 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                         })}
                       </tbody>
                     </table>
+
+                    {(Number(sale.discount || 0) > 0 || balDue > 0 || Number(sale.advance_paid || 0) > 0) && (
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap justify-end gap-4 text-xs">
+                        {Number(sale.discount || 0) > 0 && (
+                          <span className="text-slate-600">
+                            Discount:{' '}
+                            <strong className="font-mono text-emerald-700">
+                              - Rs. {Number(sale.discount).toFixed(2)}
+                            </strong>
+                          </span>
+                        )}
+                        <span className="text-slate-600">
+                          Paid:{' '}
+                          <strong className="font-mono text-emerald-700">
+                            Rs. {paidAmt.toFixed(2)}
+                          </strong>
+                        </span>
+                        {balDue > 0 && (
+                          <span className="text-amber-800 font-bold">
+                            Balance Due:{' '}
+                            <strong className="font-mono">Rs. {balDue.toFixed(2)}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -729,6 +841,34 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
           onClose={() => setSelectedSaleForWhatsApp(null)}
           sale={selectedSaleForWhatsApp}
           initialMode="bill"
+        />
+      )}
+
+      {/* Edit Bill Modal */}
+      <EditBillModal
+        isOpen={Boolean(selectedSaleForEdit)}
+        sale={selectedSaleForEdit}
+        onClose={() => setSelectedSaleForEdit(null)}
+        onSaved={syncUpdatedSale}
+      />
+
+      {/* Collect Balance Modal */}
+      <CollectPaymentModal
+        isOpen={Boolean(selectedSaleForCollect)}
+        sale={selectedSaleForCollect}
+        onClose={() => setSelectedSaleForCollect(null)}
+        onPaymentCollected={syncUpdatedSale}
+      />
+
+      {/* Thermal Bill Receipt Modal */}
+      {selectedSaleForReceipt && (
+        <ReceiptModal
+          sale={selectedSaleForReceipt}
+          onClose={() => setSelectedSaleForReceipt(null)}
+          onSaleUpdated={(updated) => {
+            setSelectedSaleForReceipt(updated);
+            syncUpdatedSale(updated);
+          }}
         />
       )}
     </div>
